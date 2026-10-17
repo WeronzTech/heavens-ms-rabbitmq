@@ -14,7 +14,7 @@ import {connect} from "../../../libs/common/rabbitMq.js";
 dotenv.config();
 
 const app = express();
-// ⛔️ REMOVED: The connect() call is moved to ensure proper order.
+// REMOVED: The connect() call is moved to ensure proper order.
 
 // Middleware
 app.use(express.json());
