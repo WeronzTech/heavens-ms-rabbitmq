@@ -4,6 +4,8 @@ version: "3.8"
 #  YAML Anchor for Zero-Downtime Deployment Configuration
 # ===================================================================
 x-deploy-config: &deploy-config
+  security_opt:
+    - no-new-privileges:true
   deploy:
     update_config:
       parallelism: 1
@@ -22,8 +24,10 @@ services:
     container_name: nginx_proxy_develop
     image: akhilbeliever001222/heavens-ms-proxy:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     networks:
       - heavens-ms-js-net
     depends_on:
@@ -46,6 +50,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -74,6 +79,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -93,6 +99,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -112,6 +119,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -131,6 +139,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -150,6 +159,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -169,6 +179,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -189,6 +200,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -208,6 +220,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -227,6 +240,7 @@ services:
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -239,16 +253,16 @@ services:
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq
-    hostname: rabbitmq 
+    hostname: rabbitmq
+    security_opt:
+      - no-new-privileges:true
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=admin123
-    ports:
-      - "15672:15672"
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     networks:
-      - heavens-ms-js-net
+      - heavens-internal
     ulimits:
       nofile:
         soft: 65536
@@ -262,14 +276,41 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:latest
+    image: redis:7.4-alpine
     container_name: redis
-    ports:
-      - "6379:6379"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --maxmemory 512mb
+        --maxmemory-policy allkeys-lru
+        --requirepass "$$REDIS_PASSWORD"
+        --rename-command FLUSHALL ""
+        --rename-command FLUSHDB ""
+        --rename-command CONFIG ""
+        --rename-command MODULE ""
+        --rename-command SLAVEOF ""
+        --rename-command REPLICAOF ""
+    volumes:
+      - redis-data:/data
     networks:
-      - heavens-ms-js-net
+      - heavens-internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 15s
       retries: 5
@@ -279,6 +320,10 @@ services:
 networks:
   heavens-ms-js-net:
     driver: bridge
+  heavens-internal:
+    driver: bridge
+    internal: true
 
 volumes:
   rabbitmq-data:
+  redis-data:

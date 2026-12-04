@@ -22,12 +22,15 @@ FROM node:18-alpine
 WORKDIR /app
 
 # Install PM2 globally for process management
-RUN npm install pm2 -g
+RUN npm install pm2 -g && chown node:node /app
 
 # Copy only the production-necessary files from the 'builder' stage
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/package*.json ./
-COPY --from=builder /app .
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/package*.json ./
+COPY --from=builder --chown=node:node /app .
+
+ENV PM2_HOME=/tmp/.pm2
+USER node
 
 # Expose the API Gateway port that the application will run on
 EXPOSE 8080

@@ -2,8 +2,11 @@ import { RateLimiterRedis } from 'rate-limiter-flexible';
 import Redis from 'ioredis';
 
 const redisClient = new Redis({
-  host: 'redis',
-  port: 6379,
+  host: process.env.REDIS_HOST || 'redis',
+  port: Number(process.env.REDIS_PORT) || 6379,
+  ...(process.env.REDIS_PASSWORD
+    ? { password: process.env.REDIS_PASSWORD }
+    : {}),
   enableOfflineQueue: false,
 });
 

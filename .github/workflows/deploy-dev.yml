@@ -19,7 +19,10 @@ jobs:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
           script: |
+            set -e
             # Navigate to your development directory (which is a git repo)
             cd /var/www/heavens-ms-js/dev
 
