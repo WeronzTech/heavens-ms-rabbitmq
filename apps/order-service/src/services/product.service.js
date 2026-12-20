@@ -139,6 +139,8 @@ export const createProduct = async (data) => {
   }
 };
 
+//comments start
+
 // export const getProductsByCategory = async (data) => {
 //   try {
 //     const { categoryId, merchantId, search } = data;

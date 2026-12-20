@@ -15,7 +15,7 @@ x-node-service-dev: &node-service-dev
   environment:
     - NODE_ENV=development
     - CHOKIDAR_USEPOLLING=true # Helps nodemon detect file changes
-    - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672
+    - RABBITMQ_URL=${RABBITMQ_URL:?RABBITMQ_URL is required}
   networks:
     - heavens-ms-dev-net # Use a separate network for development
   restart: unless-stopped
@@ -45,22 +45,51 @@ services:
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq_dev
+    security_opt:
+      - no-new-privileges:true
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=admin123
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
     ports:
-      - "15673:15672" # Use a different host port to avoid conflict
-      - "5672:5672"
+      - "127.0.0.1:15673:15672" # Loopback only to avoid public exposure
+      - "127.0.0.1:5672:5672"
     volumes:
       - rabbitmq-data-dev:/var/lib/rabbitmq
     networks:
       - heavens-ms-dev-net
 
   redis:
-    image: redis:latest
+    image: redis:7.4-alpine
     container_name: redis_dev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --maxmemory 512mb
+        --maxmemory-policy allkeys-lru
+        --requirepass "$$REDIS_PASSWORD"
+        --rename-command FLUSHALL ""
+        --rename-command FLUSHDB ""
+        --rename-command CONFIG ""
+        --rename-command MODULE ""
+        --rename-command SLAVEOF ""
+        --rename-command REPLICAOF ""
     ports:
-      - "6379:6379" # Use a different host port
+      - "127.0.0.1:6379:6379" # Loopback only to avoid public exposure
     networks:
       - heavens-ms-dev-net
 

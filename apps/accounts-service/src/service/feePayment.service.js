@@ -1,10 +1,11 @@
 import Payments from "../models/feePayments.model.js";
+import { Parser } from "json2csv";
 import { USER_PATTERN } from "../../../../libs/patterns/user/user.pattern.js";
 import { sendRPCRequest } from "../../../../libs/common/rabbitMq.js";
 import {
-  createRazorpayOrderId,
-  verifyPayment as verifyRazorpaySignature,
-} from "../../../../libs/common/razorpay.js";
+  initiateEasebuzzPayment,
+  verifyEasebuzzPayment as verifyEasebuzzSignature,
+} from "../../../../libs/common/easebuzz.js";
 import mongoose from "mongoose";
 import Expense from "../models/expense.model.js";
 import Commission from "../models/commission.model.js";
@@ -20,6 +21,8 @@ import { createJournalEntry } from "./accounting.service.js";
 import { ACCOUNT_SYSTEM_NAMES } from "../config/accountMapping.config.js";
 import { PROPERTY_PATTERN } from "../../../../libs/patterns/property/property.pattern.js";
 import dotenv from "dotenv";
+import { CLIENT_PATTERN } from "../../../../libs/patterns/client/client.pattern.js";
+import { checkDuplicateTransactionId } from "../utils/transactionValidator.js";
 
 dotenv.config();
 
@@ -45,9 +48,9 @@ export const addFeePayment = async (data) => {
       remarks = "",
       property = {},
       receiptNumber = "",
-      razorpayOrderId = "",
-      razorpayPaymentId = "",
-      razorpaySignature = "",
+      easebuzzTxnId = "",
+      easebuzzPaymentId = "",
+      easebuzzHash = "",
       clientId = "",
       userId,
     } = data;
@@ -91,6 +94,17 @@ export const addFeePayment = async (data) => {
       };
     }
 
+    if (transactionId) {
+      const duplicateCheck = await checkDuplicateTransactionId(transactionId);
+      if (duplicateCheck.isDuplicate) {
+        return {
+          success: false,
+          status: 400,
+          message: duplicateCheck.message,
+        };
+      }
+    }
+
     // ✅ Prepare payment data with proper formatting
     const paymentData = {
       name: name?.toString().trim(),
@@ -114,9 +128,9 @@ export const addFeePayment = async (data) => {
       remarks: remarks?.toString().trim(),
       property: property || {}, // Use provided property data directly
       receiptNumber: receiptNumber?.toString().trim(),
-      razorpayOrderId: razorpayOrderId?.toString().trim(),
-      razorpayPaymentId: razorpayPaymentId?.toString().trim(),
-      razorpaySignature: razorpaySignature?.toString().trim(),
+      easebuzzTxnId: easebuzzTxnId?.toString().trim(),
+      easebuzzPaymentId: easebuzzPaymentId?.toString().trim(),
+      easebuzzHash: easebuzzHash?.toString().trim(),
       clientId: clientId?.toString().trim(),
       userId: userId?.toString().trim(),
     };
@@ -164,9 +178,9 @@ export const updateFeePayment = async (paymentId, updateData) => {
       remarks,
       property,
       receiptNumber,
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature,
+      easebuzzTxnId,
+      easebuzzPaymentId,
+      easebuzzHash,
       clientId,
       userId,
     } = updateData;
@@ -219,12 +233,12 @@ export const updateFeePayment = async (paymentId, updateData) => {
     if (property !== undefined) updateFields.property = property;
     if (receiptNumber !== undefined)
       updateFields.receiptNumber = receiptNumber.toString().trim();
-    if (razorpayOrderId !== undefined)
-      updateFields.razorpayOrderId = razorpayOrderId.toString().trim();
-    if (razorpayPaymentId !== undefined)
-      updateFields.razorpayPaymentId = razorpayPaymentId.toString().trim();
-    if (razorpaySignature !== undefined)
-      updateFields.razorpaySignature = razorpaySignature.toString().trim();
+    if (easebuzzTxnId !== undefined)
+      updateFields.easebuzzTxnId = easebuzzTxnId.toString().trim();
+    if (easebuzzPaymentId !== undefined)
+      updateFields.easebuzzPaymentId = easebuzzPaymentId.toString().trim();
+    if (easebuzzHash !== undefined)
+      updateFields.easebuzzHash = easebuzzHash.toString().trim();
     if (clientId !== undefined)
       updateFields.clientId = clientId.toString().trim();
     if (userId !== undefined) updateFields.userId = userId.toString().trim();
@@ -242,6 +256,23 @@ export const updateFeePayment = async (paymentId, updateData) => {
         message:
           "Transaction ID is required for UPI and Bank Transfer payments",
       };
+    }
+
+    if (updateFields.transactionId) {
+      const duplicateCheck = await checkDuplicateTransactionId(
+        updateFields.transactionId,
+        {
+          excludeModelName: "Payments",
+          excludeId: paymentId,
+        }
+      );
+      if (duplicateCheck.isDuplicate) {
+        return {
+          success: false,
+          status: 400,
+          message: duplicateCheck.message,
+        };
+      }
     }
 
     // ✅ Update payment
@@ -638,21 +669,360 @@ const generateReceiptNumber = async (property, session) => {
 //     session.endSession();
 //   }
 // };
+
+// const processAndRecordPayment = async ({
+//   userId,
+//   amount,
+//   paymentMethod,
+//   transactionId = null,
+//   razorpayDetails = {},
+//   waveOffAmount = 0,
+//   waveOffReason = null,
+//   referralAmountUsed = 0,
+//   paymentDate,
+//   collectedBy = "",
+//   remarks = "",
+// }) => {
+//   const session = await mongoose.startSession();
+//   session.startTransaction();
+
+//   try {
+//     const userResponse = await sendRPCRequest(
+//       USER_PATTERN.USER.GET_USER_BY_ID,
+//       {userId},
+//     );
+//     if (!userResponse.body.success) {
+//       throw new Error(userResponse.message || "User not found.");
+//     }
+//     const user = userResponse.body.data;
+
+//     if (referralAmountUsed > 0) {
+//       user.referralInfo.availableBalance -= referralAmountUsed;
+//       user.referralInfo.withdrawnAmount += referralAmountUsed;
+//     }
+
+//     let paymentForMonths = [];
+//     let advanceForMonths = [];
+
+//     if (user.rentType === "daily" || user.rentType === "mess") {
+//       // ... (Daily/Mess logic remains unchanged) ...
+//       const totalCredit = amount + waveOffAmount + referralAmountUsed;
+//       user.financialDetails.pendingAmount -= totalCredit;
+//       if (user.financialDetails.pendingAmount <= 0) {
+//         user.paymentStatus = "paid";
+//         user.isBlocked = false;
+//       } else {
+//         user.paymentStatus = "pending";
+//         user.isBlocked = true;
+//       }
+//     } else if (user.rentType === "monthly") {
+//       const monthlyRent = user.financialDetails.monthlyRent || 0;
+//       if (monthlyRent <= 0) throw new Error("Monthly rent is not set.");
+
+//       // --- 🔴 CHANGE 1: REMOVED AUTO-RESET LOGIC ---
+//       // The block below was recalculating full rent based on dates, ignoring previous partial payments.
+//       // If the user paid 6000/6500, pendingRent is 500.
+//       // This block was seeing "1 month passed" and resetting pendingRent back to 6500.
+//       /*
+//       const { clearedTillMonth } = user.financialDetails;
+//       if (clearedTillMonth) {
+//         const today = moment();
+//         const nextDueMonth = moment(clearedTillMonth, "YYYY-MM").add(
+//           1,
+//           "months"
+//         );
+//         if (today.isAfter(nextDueMonth)) {
+//           const monthsDue = today.diff(nextDueMonth, "months") + 1;
+//           user.financialDetails.pendingRent = monthsDue * monthlyRent;
+//         }
+//       }
+//       */
+//       // ---------------------------------------------
+
+//       const currentBalance = user.financialDetails.accountBalance || 0;
+//       const currentPendingRent = user.financialDetails.pendingRent || 0;
+
+//       const totalAvailableAmount =
+//         amount + currentBalance + waveOffAmount + referralAmountUsed;
+
+//       // --- 🟢 CHANGE 2: INTELLIGENT MONTHS CLEARED CALCULATION ---
+//       // Old Logic: Math.floor(totalAvailableAmount / monthlyRent) -> 500/6500 = 0 (WRONG)
+//       // New Logic: Check if we clear the specific pending amount first.
+
+//       let monthsCleared = 0;
+//       let effectiveRemainingAmount = totalAvailableAmount;
+
+//       // If we have a pending rent (e.g., 500) and we are paying enough to cover it (500)
+//       if (currentPendingRent > 0) {
+//         if (effectiveRemainingAmount >= currentPendingRent) {
+//           // We successfully cleared the partial balance for the pending month
+//           monthsCleared += 1;
+//           effectiveRemainingAmount -= currentPendingRent;
+
+//           // Now calculate any ADDITIONAL full months cleared with surplus money
+//           monthsCleared += Math.floor(effectiveRemainingAmount / monthlyRent);
+//         } else {
+//           // We paid some (e.g., 6000 out of 6500), but not enough to clear the full month
+//           monthsCleared = 0;
+//         }
+//       } else {
+//         // No pending rent, simple division for advance payments
+//         monthsCleared = Math.floor(effectiveRemainingAmount / monthlyRent);
+//       }
+
+//       // Calculate new balance (Advance)
+//       let newAccountBalance = 0;
+//       if (
+//         currentPendingRent > 0 &&
+//         totalAvailableAmount >= currentPendingRent
+//       ) {
+//         // Balance is whatever is left after clearing pending + full months
+//         newAccountBalance =
+//           (totalAvailableAmount - currentPendingRent) % monthlyRent;
+//       } else if (currentPendingRent <= 0) {
+//         newAccountBalance = totalAvailableAmount % monthlyRent;
+//       }
+//       // If we didn't cover pending rent, balance is effectively 0 (it's all absorbed)
+
+//       // -----------------------------------------------------------
+
+//       user.financialDetails.accountBalance = newAccountBalance;
+
+//       // Update Pending Rent
+//       // If 500 pending, and we paid 500: Result 0.
+//       // If 6500 pending, and we paid 6000: Result 500.
+//       user.financialDetails.pendingRent = Math.max(
+//         0,
+//         currentPendingRent - totalAvailableAmount,
+//       );
+//       user.financialDetails.pendingAmount = user.financialDetails.pendingRent; // Sync fields
+
+//       // --- 🟢 CHANGE 3: STATUS UPDATE ---
+//       if (user.financialDetails.pendingRent <= 0) {
+//         user.financialDetails.pendingRent = 0;
+//         user.paymentStatus = "paid";
+//         user.isBlocked = false;
+//       } else {
+//         user.paymentStatus = "pending";
+//         user.isBlocked = true;
+//       }
+
+//       if (monthsCleared > 0) {
+//         const lastClearedDate = user.financialDetails.clearedTillMonth
+//           ? new Date(`${user.financialDetails.clearedTillMonth}-01`)
+//           : new Date(user.stayDetails.joinDate);
+
+//         if (!user.financialDetails.clearedTillMonth) {
+//           // Adjust for users clearing their very first month
+//           // Assuming join date month needs to be cleared
+//           lastClearedDate.setMonth(lastClearedDate.getMonth() - 1);
+//         }
+
+//         for (let i = 0; i < monthsCleared; i++) {
+//           const paymentMonthDate = new Date(lastClearedDate);
+//           paymentMonthDate.setMonth(paymentMonthDate.getMonth() + i + 1);
+//           paymentForMonths.push(
+//             paymentMonthDate.toLocaleString("default", {
+//               month: "long",
+//               year: "numeric",
+//             }),
+//           );
+//         }
+
+//         const finalClearedDate = new Date(lastClearedDate);
+//         finalClearedDate.setMonth(finalClearedDate.getMonth() + monthsCleared);
+
+//         user.financialDetails.clearedTillMonth = `${finalClearedDate.getFullYear()}-${String(
+//           finalClearedDate.getMonth() + 1,
+//         ).padStart(2, "0")}`;
+
+//         const joinDay = new Date(user.stayDetails.joinDate).getDate();
+
+//         user.financialDetails.nextDueDate = new Date(
+//           finalClearedDate.getFullYear(),
+//           finalClearedDate.getMonth() + 1,
+//           joinDay,
+//         );
+
+//         if (newAccountBalance > 0) {
+//           const lastPaidMonth = user.financialDetails.clearedTillMonth
+//             ? moment(user.financialDetails.clearedTillMonth, "YYYY-MM")
+//             : moment(user.stayDetails.joinDate).subtract(1, "month");
+//           const advanceMonth = lastPaidMonth.clone().add(1, "months");
+//           advanceForMonths.push(advanceMonth.format("MMMM YYYY"));
+//         }
+//       } else {
+//         // ... (Advance logic for non-cleared months)
+//         const lastPaidMonth = user.financialDetails.clearedTillMonth
+//           ? moment(user.financialDetails.clearedTillMonth, "YYYY-MM")
+//           : moment(user.stayDetails.joinDate).subtract(1, "month");
+//         // Only show advance if we actually have balance
+//         if (newAccountBalance > 0) {
+//           const advanceMonth = lastPaidMonth.clone().add(1, "months");
+//           advanceForMonths.push(advanceMonth.format("MMMM YYYY"));
+//         }
+//       }
+//     }
+
+//     const dueAmount =
+//       user.financialDetails?.pendingRent ??
+//       user.financialDetails?.pendingAmount ??
+//       0;
+
+//     // ... (Rest of the function: Receipt Gen, Payment Model, RPC, Emails remains the same)
+
+//     const receiptNumber = await generateReceiptNumber(
+//       user.stayDetails,
+//       session,
+//     );
+
+//     const newPayment = new Payments({
+//       name: user.name,
+//       rentType: user.rentType,
+//       userType: user.userType,
+//       contact: user.contact,
+//       room: user.stayDetails?.roomNumber || "N/A",
+//       rent:
+//         user.financialDetails?.monthlyRent || user.stayDetails?.dailyRent || 0,
+//       amount: amount,
+//       waveOffAmount: waveOffAmount,
+//       waveOffReason: waveOffReason,
+//       accountBalance: user.financialDetails?.accountBalance || 0,
+//       dueAmount,
+//       paymentMethod,
+//       paymentDate,
+//       transactionId,
+//       referralAmountUsed,
+//       paymentForMonths,
+//       advanceForMonths,
+//       status: "Paid",
+//       property: {
+//         id: user.stayDetails?.propertyId,
+//         name: user.stayDetails?.propertyName,
+//       },
+//       receiptNumber,
+//       userId: user._id,
+//       collectedBy,
+//       remarks,
+//       ...razorpayDetails,
+//     });
+
+//     await newPayment.save({session});
+
+//     const userIdsToNotify = ["688722e075ee06d71c8fdb02"];
+//     userIdsToNotify.push(user._id);
+
+//     const socket = await sendRPCRequest(SOCKET_PATTERN.EMIT, {
+//       userIds: userIdsToNotify,
+//       event: "next-due-date",
+//       data: user,
+//     });
+
+//     await createAccountLog({
+//       logType: "Fee Payment",
+//       action: "Payment",
+//       description: `Fee payment of ₹${amount} received from ${user.name}.`,
+//       amount: amount,
+//       propertyId: user.stayDetails?.propertyId,
+//       performedBy: collectedBy || "System",
+//       referenceId: newPayment._id,
+//     });
+
+//     const paymentSystemName =
+//       paymentMethod === "Cash"
+//         ? ACCOUNT_SYSTEM_NAMES.ASSET_CORE_CASH
+//         : ACCOUNT_SYSTEM_NAMES.ASSET_CORE_BANK;
+
+//     let incomeSystemName;
+//     if (user.rentType === "monthly") {
+//       incomeSystemName = ACCOUNT_SYSTEM_NAMES.INCOME_RENT_MONTHLY;
+//     } else if (user.rentType === "daily") {
+//       incomeSystemName = ACCOUNT_SYSTEM_NAMES.INCOME_RENT_DAILY;
+//     } else if (user.rentType === "mess") {
+//       incomeSystemName = ACCOUNT_SYSTEM_NAMES.INCOME_RENT_MESS;
+//     } else {
+//       incomeSystemName = ACCOUNT_SYSTEM_NAMES.INCOME_MISCELLANEOUS;
+//     }
+
+//     await createJournalEntry(
+//       {
+//         date: newPayment.paymentDate,
+//         description: `Rent received from ${
+//           user.name
+//         } for ${paymentForMonths.join(", ")}`,
+//         propertyId: newPayment.property.id,
+//         transactions: [
+//           {systemName: paymentSystemName, debit: amount},
+//           {systemName: incomeSystemName, credit: amount},
+//         ],
+//         referenceId: newPayment._id,
+//         referenceType: "Payments",
+//       },
+//       {session},
+//     );
+
+//     const updateUserResponse = await sendRPCRequest(
+//       USER_PATTERN.USER.UPDATE_USER,
+//       {
+//         userId,
+//         userData: {
+//           financialDetails: user.financialDetails,
+//           paymentStatus: user.paymentStatus,
+//           referralInfo: user.referralInfo,
+//           isBlocked: user.isBlocked,
+//         },
+//       },
+//     );
+//     const userEmail = updateUserResponse?.body?.data?.email;
+//     if (!updateUserResponse.body.success) {
+//       throw new Error("Failed to update user financial details.");
+//     }
+
+//     setImmediate(async () => {
+//       try {
+//         await Promise.all([
+//           emailService.sendFeeReceiptEmail(userEmail, newPayment),
+//         ]);
+//       } catch (err) {
+//         console.error("Post-approval async error:", err);
+//       }
+//     });
+
+//     await session.commitTransaction();
+//     return {
+//       success: true,
+//       status: 201,
+//       message: "Payment recorded successfully.",
+//       data: newPayment,
+//     };
+//   } catch (error) {
+//     await session.abortTransaction();
+//     console.error("Error during payment processing:", error);
+//     return {success: false, status: 400, message: error.message};
+//   } finally {
+//     session.endSession();
+//   }
+// };
+
 const processAndRecordPayment = async ({
+  paidBy,
   userId,
   amount,
   paymentMethod,
   transactionId = null,
-  razorpayDetails = {},
+  easebuzzDetails = {},
   waveOffAmount = 0,
   waveOffReason = null,
   referralAmountUsed = 0,
   paymentDate,
   collectedBy = "",
+  collectedById = null,
   remarks = "",
+  processAndRecordPayment,
 }) => {
   const session = await mongoose.startSession();
   session.startTransaction();
+  // console.log({collectedBy, collectedById});
 
   try {
     const userResponse = await sendRPCRequest(
@@ -675,120 +1045,98 @@ const processAndRecordPayment = async ({
     if (user.rentType === "daily" || user.rentType === "mess") {
       // ... (Daily/Mess logic remains unchanged) ...
       const totalCredit = amount + waveOffAmount + referralAmountUsed;
-      user.financialDetails.pendingAmount -= totalCredit;
+
+      // 1️⃣ Increase paid amount
+      user.financialDetails.paidAmount =
+        (user.financialDetails.paidAmount || 0) + totalCredit;
+
+      // 2️⃣ Recalculate pending
+      const totalAmount = user.financialDetails.totalAmount;
+
+      user.financialDetails.pendingAmount =
+        totalAmount - user.financialDetails.paidAmount;
+
+      // 3️⃣ Prevent negative pending
+      if (user.financialDetails.pendingAmount < 0) {
+        user.financialDetails.pendingAmount = 0;
+      }
       if (user.financialDetails.pendingAmount <= 0) {
         user.paymentStatus = "paid";
         user.isBlocked = false;
       } else {
         user.paymentStatus = "pending";
-        user.isBlocked = true;
       }
     } else if (user.rentType === "monthly") {
       const monthlyRent = user.financialDetails.monthlyRent || 0;
       if (monthlyRent <= 0) throw new Error("Monthly rent is not set.");
 
-      // --- 🔴 CHANGE 1: REMOVED AUTO-RESET LOGIC ---
-      // The block below was recalculating full rent based on dates, ignoring previous partial payments.
-      // If the user paid 6000/6500, pendingRent is 500.
-      // This block was seeing "1 month passed" and resetting pendingRent back to 6500.
-      /*
-      const { clearedTillMonth } = user.financialDetails;
-      if (clearedTillMonth) {
-        const today = moment();
-        const nextDueMonth = moment(clearedTillMonth, "YYYY-MM").add(
-          1,
-          "months"
-        );
-        if (today.isAfter(nextDueMonth)) {
-          const monthsDue = today.diff(nextDueMonth, "months") + 1;
-          user.financialDetails.pendingRent = monthsDue * monthlyRent;
-        }
-      }
-      */
-      // ---------------------------------------------
+      let currentPending = user.financialDetails.pendingRent || 0;
+      let partialPaid = user.financialDetails.accountBalance || 0;
 
-      const currentBalance = user.financialDetails.accountBalance || 0;
-      const currentPendingRent = user.financialDetails.pendingRent || 0;
-
-      const totalAvailableAmount =
-        amount + currentBalance + waveOffAmount + referralAmountUsed;
-
-      // --- 🟢 CHANGE 2: INTELLIGENT MONTHS CLEARED CALCULATION ---
-      // Old Logic: Math.floor(totalAvailableAmount / monthlyRent) -> 500/6500 = 0 (WRONG)
-      // New Logic: Check if we clear the specific pending amount first.
+      const incomingAmount = amount + waveOffAmount + referralAmountUsed;
 
       let monthsCleared = 0;
-      let effectiveRemainingAmount = totalAvailableAmount;
 
-      // If we have a pending rent (e.g., 500) and we are paying enough to cover it (500)
-      if (currentPendingRent > 0) {
-        if (effectiveRemainingAmount >= currentPendingRent) {
-          // We successfully cleared the partial balance for the pending month
-          monthsCleared += 1;
-          effectiveRemainingAmount -= currentPendingRent;
+      // STEP 1️⃣ Reduce pending immediately
+      currentPending = Math.max(0, currentPending - incomingAmount);
 
-          // Now calculate any ADDITIONAL full months cleared with surplus money
-          monthsCleared += Math.floor(effectiveRemainingAmount / monthlyRent);
-        } else {
-          // We paid some (e.g., 6000 out of 6500), but not enough to clear the full month
-          monthsCleared = 0;
-        }
-      } else {
-        // No pending rent, simple division for advance payments
-        monthsCleared = Math.floor(effectiveRemainingAmount / monthlyRent);
+      // STEP 2️⃣ Add to partial tracker
+      partialPaid += incomingAmount;
+
+      let advanceBalance = user.financialDetails.advanceBalance || 0;
+
+      // STEP 3️⃣ Convert partial → full months
+      if (partialPaid >= monthlyRent) {
+        const fullMonths = Math.floor(partialPaid / monthlyRent);
+        monthsCleared = fullMonths;
+        partialPaid = partialPaid % monthlyRent;
       }
 
-      // Calculate new balance (Advance)
-      let newAccountBalance = 0;
-      if (
-        currentPendingRent > 0 &&
-        totalAvailableAmount >= currentPendingRent
-      ) {
-        // Balance is whatever is left after clearing pending + full months
-        newAccountBalance =
-          (totalAvailableAmount - currentPendingRent) % monthlyRent;
-      } else if (currentPendingRent <= 0) {
-        newAccountBalance = totalAvailableAmount % monthlyRent;
+      if (currentPending === 0 && partialPaid > 0) {
+        advanceBalance += partialPaid;
       }
-      // If we didn't cover pending rent, balance is effectively 0 (it's all absorbed)
 
-      // -----------------------------------------------------------
+      user.financialDetails.pendingRent = currentPending;
+      user.financialDetails.pendingAmount = currentPending;
+      user.financialDetails.accountBalance = partialPaid;
+      user.financialDetails.advanceBalance = advanceBalance;
 
-      user.financialDetails.accountBalance = newAccountBalance;
-
-      // Update Pending Rent
-      // If 500 pending, and we paid 500: Result 0.
-      // If 6500 pending, and we paid 6000: Result 500.
-      user.financialDetails.pendingRent = Math.max(
-        0,
-        currentPendingRent - totalAvailableAmount,
-      );
-      user.financialDetails.pendingAmount = user.financialDetails.pendingRent; // Sync fields
-
-      // --- 🟢 CHANGE 3: STATUS UPDATE ---
-      if (user.financialDetails.pendingRent <= 0) {
-        user.financialDetails.pendingRent = 0;
+      if (currentPending === 0) {
         user.paymentStatus = "paid";
         user.isBlocked = false;
       } else {
         user.paymentStatus = "pending";
-        user.isBlocked = true;
       }
 
-      if (monthsCleared > 0) {
-        const lastClearedDate = user.financialDetails.clearedTillMonth
-          ? new Date(`${user.financialDetails.clearedTillMonth}-01`)
-          : new Date(user.stayDetails.joinDate);
+      /* ===============================
+     MONTH UPDATE LOGIC
+  ================================ */
 
-        if (!user.financialDetails.clearedTillMonth) {
-          // Adjust for users clearing their very first month
-          // Assuming join date month needs to be cleared
+      if (monthsCleared > 0) {
+        // const lastClearedDate = user.financialDetails.clearedTillMonth
+        //   ? new Date(`${user.financialDetails.clearedTillMonth}-01`)
+        //   : new Date(user.stayDetails.joinDate);
+
+        // if (!user.financialDetails.clearedTillMonth) {
+        //   lastClearedDate.setMonth(lastClearedDate.getMonth() - 1);
+        // }
+        let lastClearedDate;
+
+        if (user.financialDetails.clearedTillMonth) {
+          lastClearedDate = new Date(
+            `${user.financialDetails.clearedTillMonth}-01`,
+          );
+        } else {
+          // Previous month because the first payment clears the current month
+          lastClearedDate = new Date();
+          lastClearedDate.setDate(1);
           lastClearedDate.setMonth(lastClearedDate.getMonth() - 1);
         }
 
         for (let i = 0; i < monthsCleared; i++) {
           const paymentMonthDate = new Date(lastClearedDate);
           paymentMonthDate.setMonth(paymentMonthDate.getMonth() + i + 1);
+
           paymentForMonths.push(
             paymentMonthDate.toLocaleString("default", {
               month: "long",
@@ -804,31 +1152,18 @@ const processAndRecordPayment = async ({
           finalClearedDate.getMonth() + 1,
         ).padStart(2, "0")}`;
 
-        const joinDay = new Date(user.stayDetails.joinDate).getDate();
+        // const joinDay = new Date(user.stayDetails.joinDate).getDate();
 
-        user.financialDetails.nextDueDate = new Date(
-          finalClearedDate.getFullYear(),
-          finalClearedDate.getMonth() + 1,
-          joinDay,
-        );
-
-        if (newAccountBalance > 0) {
-          const lastPaidMonth = user.financialDetails.clearedTillMonth
-            ? moment(user.financialDetails.clearedTillMonth, "YYYY-MM")
-            : moment(user.stayDetails.joinDate).subtract(1, "month");
-          const advanceMonth = lastPaidMonth.clone().add(1, "months");
-          advanceForMonths.push(advanceMonth.format("MMMM YYYY"));
-        }
-      } else {
-        // ... (Advance logic for non-cleared months)
-        const lastPaidMonth = user.financialDetails.clearedTillMonth
-          ? moment(user.financialDetails.clearedTillMonth, "YYYY-MM")
-          : moment(user.stayDetails.joinDate).subtract(1, "month");
-        // Only show advance if we actually have balance
-        if (newAccountBalance > 0) {
-          const advanceMonth = lastPaidMonth.clone().add(1, "months");
-          advanceForMonths.push(advanceMonth.format("MMMM YYYY"));
-        }
+        // user.financialDetails.nextDueDate = new Date(
+        //   finalClearedDate.getFullYear(),
+        //   finalClearedDate.getMonth() + 1,
+        //   joinDay,
+        // );
+        user.financialDetails.nextDueDate = moment
+          .utc(finalClearedDate)
+          .add(1, "month")
+          .startOf("month")
+          .toDate();
       }
     }
 
@@ -843,6 +1178,7 @@ const processAndRecordPayment = async ({
       user.stayDetails,
       session,
     );
+    // const payment = new Date(paymentDate);
 
     const newPayment = new Payments({
       name: user.name,
@@ -859,20 +1195,32 @@ const processAndRecordPayment = async ({
       dueAmount,
       paymentMethod,
       paymentDate,
+      // paymentDate: new Date(
+      //   Date.UTC(
+      //     payment.getUTCFullYear(),
+      //     payment.getUTCMonth(),
+      //     payment.getUTCDate(),
+      //   ),
+      // ),
       transactionId,
       referralAmountUsed,
       paymentForMonths,
       advanceForMonths,
       status: "Paid",
+      paidBy,
       property: {
         id: user.stayDetails?.propertyId,
         name: user.stayDetails?.propertyName,
+      },
+      kitchen: {
+        id: user.messDetails?.kitchenId,
+        name: user.messDetails?.kitchenName,
       },
       receiptNumber,
       userId: user._id,
       collectedBy,
       remarks,
-      ...razorpayDetails,
+      ...easebuzzDetails,
     });
 
     await newPayment.save({ session });
@@ -957,6 +1305,25 @@ const processAndRecordPayment = async ({
     });
 
     await session.commitTransaction();
+
+    if (paymentMethod === "Cash" && collectedById) {
+      setImmediate(async () => {
+        try {
+          await sendRPCRequest(CLIENT_PATTERN.PETTYCASH.ADD_PETTYCASH, {
+            inHandAmount: amount,
+            inAccountAmount: 0,
+            manager: collectedById,
+            managerName: collectedBy,
+            date: paymentDate,
+            notes: `Rent received from ${user.name}`,
+            paymentMode: "cash",
+          });
+        } catch (err) {
+          console.error("Petty cash async error:", err.message);
+        }
+      });
+    }
+
     return {
       success: true,
       status: 201,
@@ -964,6 +1331,7 @@ const processAndRecordPayment = async ({
       data: newPayment,
     };
   } catch (error) {
+    console.log(error);
     await session.abortTransaction();
     console.error("Error during payment processing:", error);
     return { success: false, status: 400, message: error.message };
@@ -972,9 +1340,237 @@ const processAndRecordPayment = async ({
   }
 };
 
+export const waveOffRent = async ({
+  userId,
+  waveOffAmount,
+  waveOffReason,
+  paymentDate,
+  remarks = "",
+}) => {
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
+    if (!waveOffAmount || waveOffAmount <= 0) {
+      throw new Error("Wave-off amount should be greater than zero.");
+    }
+
+    const userResponse = await sendRPCRequest(
+      USER_PATTERN.USER.GET_USER_BY_ID,
+      { userId },
+    );
+
+    if (!userResponse.body.success) {
+      throw new Error(userResponse.message || "User not found.");
+    }
+
+    const user = userResponse.body.data;
+
+    let paymentForMonths = [];
+    let advanceForMonths = [];
+
+    if (user.rentType === "daily" || user.rentType === "mess") {
+      user.financialDetails.paidAmount =
+        (user.financialDetails.paidAmount || 0) + waveOffAmount;
+
+      const totalAmount = user.financialDetails.totalAmount;
+
+      user.financialDetails.pendingAmount = Math.max(
+        0,
+        totalAmount - user.financialDetails.paidAmount,
+      );
+
+      if (user.financialDetails.pendingAmount === 0) {
+        user.paymentStatus = "paid";
+        user.isBlocked = false;
+      }
+    } else if (user.rentType === "monthly") {
+      const monthlyRent = user.financialDetails.monthlyRent || 0;
+
+      if (!monthlyRent) {
+        throw new Error("Monthly rent is not configured.");
+      }
+
+      let currentPending = user.financialDetails.pendingRent || 0;
+      let partialPaid = user.financialDetails.accountBalance || 0;
+      let advanceBalance = user.financialDetails.advanceBalance || 0;
+
+      currentPending = Math.max(0, currentPending - waveOffAmount);
+
+      partialPaid += waveOffAmount;
+
+      let monthsCleared = 0;
+
+      if (partialPaid >= monthlyRent) {
+        monthsCleared = Math.floor(partialPaid / monthlyRent);
+        partialPaid = partialPaid % monthlyRent;
+      }
+
+      if (currentPending === 0 && partialPaid > 0) {
+        advanceBalance += partialPaid;
+      }
+
+      user.financialDetails.pendingRent = currentPending;
+      user.financialDetails.pendingAmount = currentPending;
+      user.financialDetails.accountBalance = partialPaid;
+      user.financialDetails.advanceBalance = advanceBalance;
+
+      if (currentPending === 0) {
+        user.paymentStatus = "paid";
+        user.isBlocked = false;
+      } else {
+        user.paymentStatus = "pending";
+      }
+
+      if (monthsCleared > 0) {
+        let lastClearedDate;
+
+        if (user.financialDetails.clearedTillMonth) {
+          lastClearedDate = new Date(
+            `${user.financialDetails.clearedTillMonth}-01`,
+          );
+        } else {
+          lastClearedDate = new Date();
+          lastClearedDate.setDate(1);
+          lastClearedDate.setMonth(lastClearedDate.getMonth() - 1);
+        }
+
+        for (let i = 0; i < monthsCleared; i++) {
+          const paymentMonthDate = new Date(lastClearedDate);
+          paymentMonthDate.setMonth(paymentMonthDate.getMonth() + i + 1);
+
+          paymentForMonths.push(
+            paymentMonthDate.toLocaleString("default", {
+              month: "long",
+              year: "numeric",
+            }),
+          );
+        }
+
+        const finalClearedDate = new Date(lastClearedDate);
+        finalClearedDate.setMonth(finalClearedDate.getMonth() + monthsCleared);
+
+        user.financialDetails.clearedTillMonth = `${finalClearedDate.getFullYear()}-${String(
+          finalClearedDate.getMonth() + 1,
+        ).padStart(2, "0")}`;
+
+        user.financialDetails.nextDueDate = moment
+          .utc(finalClearedDate)
+          .add(1, "month")
+          .startOf("month")
+          .toDate();
+      }
+    }
+
+    const payment = new Date(paymentDate);
+
+    const dueAmount =
+      user.financialDetails.pendingRent ??
+      user.financialDetails.pendingAmount ??
+      0;
+
+    const transaction = new Payments({
+      name: user.name,
+      rentType: user.rentType,
+      userType: user.userType,
+      contact: user.contact,
+
+      room: user.stayDetails?.roomNumber || "N/A",
+
+      rent:
+        user.financialDetails.monthlyRent || user.stayDetails?.dailyRent || 0,
+
+      amount: 0,
+
+      waveOffAmount,
+
+      waveOffReason,
+
+      isWaveOff: true,
+
+      accountBalance: user.financialDetails.accountBalance || 0,
+
+      dueAmount,
+
+      paymentDate: new Date(
+        Date.UTC(
+          payment.getUTCFullYear(),
+          payment.getUTCMonth(),
+          payment.getUTCDate(),
+        ),
+      ),
+
+      paymentForMonths,
+
+      paymentMethod: "WaveOff Only",
+
+      status: dueAmount === 0 ? "Paid" : "Pending",
+
+      property: {
+        id: user.stayDetails?.propertyId,
+        name: user.stayDetails?.propertyName,
+      },
+
+      kitchen: {
+        id: user.messDetails?.kitchenId,
+        name: user.messDetails?.kitchenName,
+      },
+
+      userId: user._id,
+
+      remarks,
+    });
+
+    await transaction.save({ session });
+
+    await createAccountLog({
+      logType: "Rent Wave Off",
+      action: "Wave Off",
+      description: `₹${waveOffAmount} rent waived for ${user.name}.`,
+      amount: waveOffAmount,
+      propertyId: user.stayDetails?.propertyId,
+      referenceId: transaction._id,
+    });
+
+    await sendRPCRequest(USER_PATTERN.USER.UPDATE_USER, {
+      userId,
+      userData: {
+        financialDetails: user.financialDetails,
+        paymentStatus: user.paymentStatus,
+        isBlocked: user.isBlocked,
+      },
+    });
+
+    await sendRPCRequest(SOCKET_PATTERN.EMIT, {
+      userIds: ["688722e075ee06d71c8fdb02", user._id],
+      event: "next-due-date",
+      data: user,
+    });
+
+    await session.commitTransaction();
+
+    return {
+      success: true,
+      status: 201,
+      message: "Rent wave-off recorded successfully.",
+      data: transaction,
+    };
+  } catch (error) {
+    await session.abortTransaction();
+
+    return {
+      success: false,
+      status: 400,
+      message: error.message,
+    };
+  } finally {
+    session.endSession();
+  }
+};
+
 export const initiateOnlinePayment = async (data) => {
   try {
-    const { userId, amount, useReferralBalance } = data;
+    const { userId, paidBy, amount, useReferralBalance } = data;
     let paymentAmount = Number(amount);
     let referralAmountUsed = Number(useReferralBalance) || 0;
 
@@ -998,6 +1594,7 @@ export const initiateOnlinePayment = async (data) => {
     const propertyId = user.stayDetails?.propertyId;
     let keyId = null;
     let keySecret = null;
+    let subMerchantId = null;
 
     if (propertyId) {
       const propertyResponse = await sendRPCRequest(
@@ -1006,10 +1603,11 @@ export const initiateOnlinePayment = async (data) => {
       );
       if (
         propertyResponse.success &&
-        propertyResponse.data?.razorpayCredentials
+        propertyResponse.data?.easebuzzCredentials
       ) {
-        keyId = propertyResponse.data.razorpayCredentials.keyId;
-        keySecret = propertyResponse.data.razorpayCredentials.keySecret;
+        keyId = propertyResponse.data.easebuzzCredentials.key;
+        keySecret = propertyResponse.data.easebuzzCredentials.salt;
+        subMerchantId = propertyResponse.data.easebuzzCredentials.subMerchantId;
       }
     }
 
@@ -1063,8 +1661,7 @@ export const initiateOnlinePayment = async (data) => {
       const currentPendingRent = pendingRent || 0;
       const currentBalance = accountBalance || 0;
       const rent = monthlyRent || 0;
-      const totalAvailableAmount =
-        paymentAmount + currentBalance + referralAmountUsed;
+      const totalAvailableAmount = paymentAmount + referralAmountUsed;
 
       if (rent <= 0) {
         return {
@@ -1074,26 +1671,35 @@ export const initiateOnlinePayment = async (data) => {
         };
       }
 
-      if (currentPendingRent > 0 && totalAvailableAmount < rent) {
-        return {
-          success: false,
-          status: 400,
-          message: `To clear your due, the payment of ₹${paymentAmount} plus your advance of ₹${currentBalance} must be at least the monthly rent of ₹${rent}.`,
-        };
-      }
+      // if (currentPendingRent > 0 && totalAvailableAmount < currentPendingRent) {
+      //   return {
+      //     success: false,
+      //     status: 400,
+      //     message: `To clear your due, the pending rent amount of ₹${currentPendingRent} must be paid.`,
+      //   };
+      // }
     }
 
     if (paymentAmount > 0) {
-      const razorpayResponse = await createRazorpayOrderId(
-        paymentAmount,
-        keyId,
-        keySecret,
-      );
-      if (!razorpayResponse.success) {
+      const easebuzzResponse = await initiateEasebuzzPayment({
+        amount: paymentAmount,
+        productinfo: "Rent Payment",
+        firstname: user.name,
+        email: user.email,
+        phone: user.contact,
+        surl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/payment-success`,
+        furl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/payment-failure`,
+        key: keyId,
+        salt: keySecret,
+        merchantId: subMerchantId,
+      });
+
+      if (!easebuzzResponse.success) {
         return {
           success: false,
           status: 500,
           message: "Failed to create payment order.",
+          error: easebuzzResponse.error,
         };
       }
 
@@ -1102,10 +1708,11 @@ export const initiateOnlinePayment = async (data) => {
         status: 200,
         message: "Order created successfully.",
         data: {
-          orderId: razorpayResponse.orderId,
+          access_key: easebuzzResponse.access_key,
+          orderId: easebuzzResponse.txnid, // use txnid as orderId for easebuzz
           amount: paymentAmount,
           name: "Heavens Living",
-          keyId: keyId || process.env.RAZORPAY_KEY_ID,
+          key: keyId || process.env.EASEBUZZ_KEY,
           prefill: {
             name: user.name,
             email: user.email,
@@ -1115,6 +1722,7 @@ export const initiateOnlinePayment = async (data) => {
       };
     } else {
       return await processAndRecordPayment({
+        paidBy,
         userId,
         amount: 0, // No new amount paid online
         paymentMethod: "Referral Balance",
@@ -1129,13 +1737,17 @@ export const initiateOnlinePayment = async (data) => {
 
 export const verifyAndRecordOnlinePayment = async (data) => {
   const {
-    razorpay_order_id,
-    razorpay_payment_id,
-    razorpay_signature,
+    txnid,
+    easepayid,
+    hash,
+    status,
     userId,
     amount,
     useReferralBalance,
+    paidBy,
+    ...rest
   } = data;
+  console.log("Data", data);
 
   let keySecret = null;
   try {
@@ -1153,9 +1765,9 @@ export const verifyAndRecordOnlinePayment = async (data) => {
         );
         if (
           propertyResponse.success &&
-          propertyResponse.data?.razorpayCredentials
+          propertyResponse.data?.easebuzzCredentials
         ) {
-          keySecret = propertyResponse.data.razorpayCredentials.keySecret;
+          keySecret = propertyResponse.data.easebuzzCredentials.salt;
         }
       }
     }
@@ -1164,33 +1776,39 @@ export const verifyAndRecordOnlinePayment = async (data) => {
     // Continue to try verifying with env secret if fetching fails
   }
 
-  const isVerified = await verifyRazorpaySignature(
+  const isVerified = verifyEasebuzzSignature(
     {
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature,
+      txnid,
+      easepayid,
+      hash,
+      status,
+      amount, // We destructured it earlier, so we must add it back here!
+      ...rest,
     },
     keySecret,
   );
-  if (!isVerified) {
+  console.log("isverified", isVerified);
+  if (!isVerified || status !== "success") {
     return {
       success: false,
       status: 400,
-      message: "Payment verification failed. Invalid signature.",
+      message:
+        "Payment verification failed. Invalid signature or payment status not successful.",
     };
   }
 
   return await processAndRecordPayment({
+    paidBy,
     userId,
     amount: Number(amount),
     referralAmountUsed: Number(useReferralBalance) || 0,
-    paymentMethod: "Razorpay",
-    razorpayDetails: {
-      razorpayOrderId: razorpay_order_id,
-      razorpayPaymentId: razorpay_payment_id,
-      razorpaySignature: razorpay_signature,
+    paymentMethod: "Easebuzz",
+    easebuzzDetails: {
+      easebuzzTxnId: txnid,
+      easebuzzPaymentId: easepayid,
+      easebuzzHash: hash,
     },
-    transactionId: razorpay_payment_id,
+    transactionId: easepayid,
   });
 };
 
@@ -1204,8 +1822,43 @@ export const recordManualPayment = async (data) => {
     waveOffReason,
     paymentDate,
     collectedBy,
+    collectedById,
     remarks,
+    clientId,
+    isWaveOff = false,
   } = data;
+
+  // If this is a wave-off, don't validate payment method/transaction
+  if (isWaveOff) {
+    if (!waveOffAmount || Number(waveOffAmount) <= 0) {
+      return {
+        success: false,
+        status: 400,
+        message: "Wave-off amount should be greater than zero.",
+      };
+    }
+
+    if (!waveOffReason) {
+      return {
+        success: false,
+        status: 400,
+        message: "A reason is required when providing a wave-off amount.",
+      };
+    }
+
+    const finalPaymentDate = paymentDate
+      ? paymentDate
+      : new Date().toISOString().split("T")[0];
+
+    return await waveOffRent({
+      userId,
+      waveOffAmount: Number(waveOffAmount),
+      waveOffReason,
+      paymentDate: finalPaymentDate,
+      remarks,
+      clientId,
+    });
+  }
 
   if (!["Cash", "UPI", "Bank Transfer", "Card"].includes(paymentMethod)) {
     return {
@@ -1223,13 +1876,13 @@ export const recordManualPayment = async (data) => {
   }
 
   if (transactionId) {
-    const existingTxn = await Payments.findOne({ transactionId });
+    const duplicateCheck = await checkDuplicateTransactionId(transactionId);
 
-    if (existingTxn) {
+    if (duplicateCheck.isDuplicate) {
       return {
         success: false,
         status: 400,
-        message: "This transaction ID already exists.",
+        message: duplicateCheck.message,
       };
     }
   }
@@ -1252,7 +1905,9 @@ export const recordManualPayment = async (data) => {
     waveOffReason,
     paymentDate,
     collectedBy,
+    collectedById,
     remarks,
+    clientId,
   });
 };
 
@@ -1270,8 +1925,10 @@ export const getAllFeePayments = async (data) => {
       paymentDate,
       search,
     } = data;
-    const filter = {};
-
+    const filter = {
+      isWaveOff: { $ne: true },
+      paymentMethod: { $ne: "WaveOff Only" },
+    };
     // Filter by property
     if (propertyId) {
       filter["property.id"] = new mongoose.Types.ObjectId(propertyId);
@@ -1298,14 +1955,24 @@ export const getAllFeePayments = async (data) => {
       filter.paymentDate = { $gte: startDate, $lte: endDate };
     }
 
+    // if (paymentDate) {
+    //   const date = new Date(data.paymentDate);
+    //   const nextDate = new Date(date);
+    //   nextDate.setDate(date.getDate() + 1);
+
+    //   filter.paymentDate = {
+    //     $gte: date,
+    //     $lt: nextDate,
+    //   };
+    // }
     if (paymentDate) {
-      const date = new Date(data.paymentDate);
-      const nextDate = new Date(date);
-      nextDate.setDate(date.getDate() + 1);
+      const start = moment(`${paymentDate}T00:00:00+05:30`).utc().toDate();
+
+      const end = moment(`${paymentDate}T23:59:59.999+05:30`).utc().toDate();
 
       filter.paymentDate = {
-        $gte: date,
-        $lt: nextDate,
+        $gte: start,
+        $lte: end,
       };
     }
 
@@ -1472,6 +2139,157 @@ export const getAllFeePayments = async (data) => {
       success: false,
       status: 500,
       message: "Internal Server Error",
+      error: error.message,
+    };
+  }
+};
+
+export const downloadFeePaymentsCsv = async (data) => {
+  try {
+    const {
+      propertyId,
+      rentType,
+      userType,
+      paymentMethod,
+      paymentMonth,
+      paymentYear,
+      paymentDate,
+      search,
+    } = data;
+    const filter = {
+      isWaveOff: { $ne: true },
+      paymentMethod: { $ne: "WaveOff Only" },
+    };
+    if (propertyId) {
+      filter["property.id"] = new mongoose.Types.ObjectId(propertyId);
+    }
+    if (rentType) {
+      filter.rentType = rentType.trim();
+    }
+    if (userType) {
+      filter.userType = userType.trim();
+    }
+    if (paymentMethod) {
+      filter.paymentMethod = paymentMethod.trim();
+    }
+    if (paymentMonth && paymentYear) {
+      const startDate = new Date(paymentYear, paymentMonth - 1, 1);
+      const endDate = new Date(paymentYear, paymentMonth, 0, 23, 59, 59, 999);
+      filter.paymentDate = { $gte: startDate, $lte: endDate };
+    }
+    if (paymentDate) {
+      const start = moment(`${paymentDate}T00:00:00+05:30`).utc().toDate();
+      const end = moment(`${paymentDate}T23:59:59.999+05:30`).utc().toDate();
+      filter.paymentDate = {
+        $gte: start,
+        $lte: end,
+      };
+    }
+    if (search) {
+      const regex = new RegExp(search.trim(), "i");
+      filter.$or = [{ name: regex }, { transactionId: regex }];
+    }
+
+    const payments = await Payments.find(filter)
+      .sort({ paymentDate: -1, createdAt: -1 })
+      .lean();
+
+    // Fetch users for guardian contact if any student
+    const userIds = [
+      ...new Set(payments.map((p) => p.userId?.toString()).filter(Boolean)),
+    ];
+    let usersMap = {};
+    if (userIds.length > 0) {
+      try {
+        const userRes = await sendRPCRequest(
+          USER_PATTERN.USER.GET_BULK_USER_BY_ID,
+          { userIds },
+        );
+        const usersList = userRes?.body?.data || userRes?.data || [];
+        if (Array.isArray(usersList)) {
+          usersList.forEach((u) => {
+            usersMap[u._id.toString()] = u;
+          });
+        }
+      } catch (err) {
+        console.warn(
+          "Failed to fetch user details for CSV export:",
+          err.message,
+        );
+      }
+    }
+
+    const formattedPayments = payments.map((p, idx) => {
+      let paymentDateFormatted = "-";
+      if (p.paymentDate) {
+        paymentDateFormatted = moment(p.paymentDate).format("YYYY-MM-DD");
+      }
+
+      const userDoc = p.userId ? usersMap[p.userId.toString()] : null;
+      const isStudent =
+        (p.userType || userDoc?.userType || "").toLowerCase() === "student";
+      const guardianContact = isStudent
+        ? userDoc?.parentsDetails?.contact || "-"
+        : "-";
+
+      return {
+        sNo: idx + 1,
+        name: p.name || "-",
+        userType: p.userType || "-",
+        room: p.room || "-",
+        contact: p.contact || "-",
+        guardianContact,
+        rent: p.rent || 0,
+        paymentMethod: p.paymentMethod || "-",
+        paymentDate: paymentDateFormatted,
+        transactionDetails:
+          p.paymentMethod === "Cash"
+            ? p.collectedBy
+              ? `Collected by ${p.collectedBy}`
+              : "Cash"
+            : p.transactionId || "-",
+        collectedBy: p.collectedBy || "-",
+        receiptNumber: p.receiptNumber || "-",
+        amount: p.amount || 0,
+        remarks: p.remarks || "-",
+      };
+    });
+
+    const fields = [
+      { label: "S.No", value: "sNo" },
+      { label: "Tenant Name", value: "name" },
+      { label: "User Type", value: "userType" },
+      { label: "Room", value: "room" },
+      { label: "Contact", value: "contact" },
+      { label: "Guardian Contact", value: "guardianContact" },
+      { label: "Monthly Rent", value: "rent" },
+      { label: "Payment Method", value: "paymentMethod" },
+      { label: "Payment Date", value: "paymentDate" },
+      { label: "Transaction Details", value: "transactionDetails" },
+      { label: "Collected By", value: "collectedBy" },
+      { label: "Receipt No", value: "receiptNumber" },
+      { label: "Amount Paid", value: "amount" },
+      { label: "Remarks", value: "remarks" },
+    ];
+
+    const parser = new Parser({ fields });
+    const csv = parser.parse(formattedPayments);
+
+    return {
+      success: true,
+      status: 200,
+      data: csv,
+      headers: {
+        "Content-Type": "text/csv",
+        "Content-Disposition": `attachment; filename="paid_rent_${Date.now()}.csv"`,
+      },
+    };
+  } catch (error) {
+    console.error("Download Fee Payments CSV Error:", error);
+    return {
+      success: false,
+      status: 500,
+      message: "Internal Server Error while generating CSV",
       error: error.message,
     };
   }
@@ -1725,6 +2543,47 @@ export const getAllAccountsPayments = async (data) => {
   }
 };
 
+// export const getFeePaymentsByUserId = async (data) => {
+//   try {
+//     const {userId} = data;
+
+//     if (!userId) {
+//       return {
+//         success: false,
+//         status: 400,
+//         message: "User ID is required",
+//         data: [],
+//       };
+//     }
+
+//     const payments = await Payments.find({userId}).lean();
+
+//     if (!payments || payments.length === 0) {
+//       return {
+//         success: true,
+//         status: 200,
+//         message: "No payments found for this user",
+//         data: [],
+//       };
+//     }
+
+//     return {
+//       success: true,
+//       status: 200,
+//       message: "Payments fetched successfully",
+//       data: payments,
+//     };
+//   } catch (error) {
+//     console.error("Error in getFeePaymentsByUserId:", error);
+//     return {
+//       success: false,
+//       status: 500,
+//       message: "Internal server error while fetching payments",
+//       error: error.message,
+//     };
+//   }
+// };
+
 export const getFeePaymentsByUserId = async (data) => {
   try {
     const { userId } = data;
@@ -1749,14 +2608,47 @@ export const getFeePaymentsByUserId = async (data) => {
       };
     }
 
+    // Add paidBy user name if paidBy exists
+    const updatedPayments = await Promise.all(
+      payments.map(async (payment) => {
+        try {
+          if (payment.paidBy) {
+            const userResponse = await sendRPCRequest(
+              USER_PATTERN.USER.GET_USER_BY_ID,
+              {
+                userId: payment.paidBy,
+              },
+            );
+
+            if (userResponse?.body?.success && userResponse?.body?.data) {
+              payment.paidByUser = {
+                _id: userResponse.body.data._id,
+                name: userResponse.body.data.name,
+              };
+            }
+          }
+
+          return payment;
+        } catch (err) {
+          console.error(
+            `Error fetching paidBy user for payment ${payment._id}:`,
+            err,
+          );
+
+          return payment;
+        }
+      }),
+    );
+
     return {
       success: true,
       status: 200,
       message: "Payments fetched successfully",
-      data: payments,
+      data: updatedPayments,
     };
   } catch (error) {
     console.error("Error in getFeePaymentsByUserId:", error);
+
     return {
       success: false,
       status: 500,
@@ -2085,6 +2977,159 @@ export const getTransactionHistoryByUserId = async (data) => {
       success: false,
       status: 500,
       message: "Internal server error while fetching transactions",
+      error: error.message,
+    };
+  }
+};
+
+export const getSponsoredPayments = async (data) => {
+  try {
+    const { paidBy } = data;
+
+    if (!paidBy) {
+      return {
+        success: false,
+        status: 400,
+        message: "Paid by ID is required",
+        data: [],
+      };
+    }
+
+    const payments = await Payments.find({ paidBy }).lean();
+
+    if (!payments || payments.length === 0) {
+      return {
+        success: true,
+        status: 200,
+        message: "No sponsored payments found for this Account.",
+        data: [],
+      };
+    }
+
+    return {
+      success: true,
+      status: 200,
+      message: "Sponsored Payments fetched successfully",
+      data: payments,
+    };
+  } catch (error) {
+    console.error("Error in getPaymentsMadeForOthers:", error);
+    return {
+      success: false,
+      status: 500,
+      message: "Internal server error while fetching payments",
+      error: error.message,
+    };
+  }
+};
+
+export const getUserPaidAndPendingMonths = async (data) => {
+  try {
+    const { userId } = data;
+    if (!userId) {
+      return {
+        success: false,
+        status: 400,
+        message: "User ID is required",
+        data: {},
+      };
+    }
+
+    // Get user details from user service
+    const userResponse = await sendRPCRequest(
+      USER_PATTERN.USER.GET_USER_BY_ID,
+      {
+        userId,
+      },
+    );
+
+    let joinDate = null;
+
+    if (userResponse?.body?.success && userResponse?.body?.data) {
+      joinDate = userResponse.body.data?.stayDetails?.joinDate || null;
+    }
+
+    // Fetch all payment documents
+    const payments = await Payments.find({ userId }).lean();
+
+    // If no payments found
+    if (!payments || payments.length === 0) {
+      return {
+        success: true,
+        status: 200,
+        message: "No payments found for this user",
+        data: {
+          joinDate,
+          paidMonths: [],
+          pendingMonths: [],
+        },
+      };
+    }
+
+    // Store unique paid months
+    const paidMonthsSet = new Set();
+
+    payments.forEach((payment) => {
+      if (payment.paymentForMonths && Array.isArray(payment.paymentForMonths)) {
+        payment.paymentForMonths.forEach((month) => {
+          paidMonthsSet.add(month.trim());
+        });
+      }
+    });
+
+    const paidMonths = Array.from(paidMonthsSet);
+
+    // Generate months from join date till current month
+    const allMonthsTillNow = [];
+
+    const currentDate = new Date();
+
+    // If joinDate exists use it, otherwise fallback to current year
+    const startDate = joinDate ? new Date(joinDate) : new Date();
+
+    let year = startDate.getFullYear();
+    let month = startDate.getMonth();
+
+    while (
+      year < currentDate.getFullYear() ||
+      (year === currentDate.getFullYear() && month <= currentDate.getMonth())
+    ) {
+      const monthName = new Date(year, month).toLocaleString("default", {
+        month: "long",
+      });
+
+      allMonthsTillNow.push(`${monthName} ${year}`);
+
+      month++;
+
+      if (month > 11) {
+        month = 0;
+        year++;
+      }
+    }
+
+    // Find pending months
+    const pendingMonths = allMonthsTillNow.filter(
+      (month) => !paidMonthsSet.has(month),
+    );
+
+    return {
+      success: true,
+      status: 200,
+      message: "User paid and pending months fetched successfully",
+      data: {
+        joinDate,
+        paidMonths,
+        pendingMonths,
+      },
+    };
+  } catch (error) {
+    console.error("Error in getUserPaidAndPendingMonths:", error);
+
+    return {
+      success: false,
+      status: 500,
+      message: "Internal server error while fetching payment months",
       error: error.message,
     };
   }

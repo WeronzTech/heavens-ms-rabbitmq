@@ -4,6 +4,8 @@ import mongoose from "mongoose";
 import { fetchUserData } from "./internal.service.js";
 import PropertyLog from "../models/propertyLog.model.js";
 import Floor from "../models/floor.model.js";
+import { sendRPCRequest } from "../../../../libs/common/rabbitMq.js";
+import { USER_PATTERN } from "../../../../libs/patterns/user/user.pattern.js";
 
 export const addRoom = async (data) => {
   const {
@@ -87,7 +89,7 @@ export const addRoom = async (data) => {
       await Floor.findByIdAndUpdate(
         floorId,
         { $addToSet: { roomIds: savedRoom._id } },
-        { new: true, session }
+        { new: true, session },
       );
     }
 
@@ -95,7 +97,7 @@ export const addRoom = async (data) => {
     const updatedProperty = await Property.findByIdAndUpdate(
       propertyId,
       { $inc: { totalBeds: roomCapacity } },
-      { new: true, session }
+      { new: true, session },
     );
 
     if (!updatedProperty) {
@@ -172,7 +174,7 @@ export const confirmRoomAssignment = async (data) => {
 
     // Check if already assigned to this specific room
     const alreadyAssigned = room.roomOccupants?.some(
-      (occ) => occ.userId.equals(userId) && occ.userType === userType
+      (occ) => occ.userId.equals(userId) && occ.userType === userType,
     );
     if (alreadyAssigned) {
       await session.abortTransaction();
@@ -197,7 +199,7 @@ export const confirmRoomAssignment = async (data) => {
       existingAssignment.vacantSlot += 1;
       existingAssignment.roomOccupants =
         existingAssignment.roomOccupants.filter(
-          (occ) => !(occ.userId.equals(userId) && occ.userType === userType)
+          (occ) => !(occ.userId.equals(userId) && occ.userType === userType),
         );
       await existingAssignment.save({ session });
 
@@ -206,7 +208,7 @@ export const confirmRoomAssignment = async (data) => {
         await Property.findByIdAndUpdate(
           existingAssignment.propertyId,
           { $inc: { occupiedBeds: -1 } },
-          { session }
+          { session },
         );
       }
     }
@@ -226,7 +228,7 @@ export const confirmRoomAssignment = async (data) => {
       await Property.findByIdAndUpdate(
         room.propertyId,
         { $inc: { occupiedBeds: 1 } },
-        { session }
+        { session },
       );
     }
 
@@ -327,7 +329,7 @@ export const handleRemoveAssignment = async (data) => {
 
     // 1. CHECK: Is the user actually in this room?
     const existingOccupantIndex = room.roomOccupants.findIndex((occ) =>
-      occ.userId.equals(userId)
+      occ.userId.equals(userId),
     );
 
     if (existingOccupantIndex === -1) {
@@ -355,7 +357,7 @@ export const handleRemoveAssignment = async (data) => {
     await Property.findOneAndUpdate(
       { _id: room.propertyId, occupiedBeds: { $gt: 0 } }, // Safety check query
       { $inc: { occupiedBeds: -1 } },
-      { session }
+      { session },
     );
 
     await session.commitTransaction();
@@ -388,22 +390,35 @@ export const updateRoom = async (data) => {
     revenueGeneration,
     adminName,
     floorId, // ✅ new field
+    sharingType,
   } = data;
+  console.log(data);
+
+  const session = await mongoose.startSession();
+  session.startTransaction();
 
   try {
     // ✅ Find existing room
-    const room = await Room.findById(id);
+    const room = await Room.findById(id).session(session);
     if (!room) {
+      await session.abortTransaction();
+      session.endSession();
       return { status: 404, message: "Room not found" };
     }
+
+    const oldRoomNo = room.roomNo;
+    const oldSharingType = room.sharingType;
+    const isRoomNoChanged = roomNo && roomNo !== oldRoomNo;
 
     // ✅ Check for duplicate roomNo in the same property
     if (roomNo && roomNo !== room.roomNo) {
       const existingRoom = await Room.findOne({
         propertyId: room.propertyId,
         roomNo,
-      });
+      }).session(session);
       if (existingRoom) {
+        await session.abortTransaction();
+        session.endSession();
         return {
           status: 409,
           message: "Room number already exists under this property",
@@ -413,20 +428,26 @@ export const updateRoom = async (data) => {
     }
 
     // ✅ Fetch property details
-    const property = await Property.findById(room.propertyId);
+    const property = await Property.findById(room.propertyId).session(session);
     if (!property) {
+      await session.abortTransaction();
+      session.endSession();
       return { status: 404, message: "Property not found" };
     }
 
+    const finalCapacity = roomCapacity !== undefined ? roomCapacity : room.roomCapacity;
+    const finalSharingType = sharingType !== undefined ? sharingType : room.sharingType;
+    const sharingTypeKey =
+      finalSharingType === "Coliving" ? "Coliving" : `${finalCapacity} Sharing`;
+
     // ✅ Validate sharing type in property’s sharingPrices map
-    const sharingTypeKey = `${roomCapacity} Sharing`;
     if (
-      roomCapacity &&
-      !(
-        property.sharingPrices instanceof Map &&
-        property.sharingPrices.has(sharingTypeKey)
-      )
+      property.sharingPrices &&
+      property.sharingPrices instanceof Map &&
+      !property.sharingPrices.has(sharingTypeKey)
     ) {
+      await session.abortTransaction();
+      session.endSession();
       return {
         status: 400,
         message: `${sharingTypeKey} is not defined in this property's sharing prices.`,
@@ -434,49 +455,87 @@ export const updateRoom = async (data) => {
     }
 
     // ✅ Prevent capacity lower than current occupants
-    if (roomCapacity && roomCapacity < room.occupant) {
+    if (finalCapacity < room.occupant) {
+      await session.abortTransaction();
+      session.endSession();
       return {
         status: 400,
         message: `Room capacity cannot be less than current occupants (${room.occupant})`,
       };
     }
 
+    const bedDifference = finalCapacity - room.roomCapacity;
+
     // ✅ Update main fields
-    if (roomCapacity) {
-      room.roomCapacity = roomCapacity;
-      room.sharingType = sharingTypeKey;
-      room.vacantSlot = roomCapacity - room.occupant;
-    }
+    room.roomCapacity = finalCapacity;
+    room.sharingType = sharingTypeKey;
+    room.vacantSlot = finalCapacity - room.occupant;
 
     if (status) room.status = status;
     if (revenueGeneration !== undefined)
       room.revenueGeneration = revenueGeneration;
-    if (floorId) room.floorId = floorId; // ✅ set new floor
+    
+    const oldFloorId = room.floorId?.toString();
+    if (floorId) room.floorId = floorId;
     room.adminName = adminName || room.adminName;
 
     // ✅ Save changes
-    const updatedRoom = await room.save();
+    const updatedRoom = await room.save({ session });
+
+    // ✅ Update totalBeds in property if capacity changed
+    if (bedDifference !== 0) {
+      await Property.findByIdAndUpdate(
+        room.propertyId,
+        { $inc: { totalBeds: bedDifference } },
+        { session }
+      );
+    }
+
+    const isSharingTypeChanged = room.sharingType !== oldSharingType;
+
+    // ✅ If room number or sharing type changed, update occupants in user service
+    if (isRoomNoChanged || isSharingTypeChanged) {
+      try {
+        await sendRPCRequest(
+          USER_PATTERN.USER.UPDATE_ROOM_NUMBER_FOR_OCCUPANTS,
+          {
+            roomId: room._id.toString(),
+            newRoomNumber: room.roomNo,
+            newSharingType: room.sharingType,
+          },
+        );
+      } catch (rpcError) {
+        console.error(
+          "❌ Failed to update room details for occupants via RPC:",
+          rpcError,
+        );
+      }
+    }
 
     if (floorId) {
-      // Find the previous floor (if room was already on a floor)
-      const oldFloorId = room.floorId?.toString();
       const newFloorId = floorId.toString();
 
       // If room moved to another floor → remove from old floor
       if (oldFloorId && oldFloorId !== newFloorId) {
-        await Floor.findByIdAndUpdate(oldFloorId, {
-          $pull: { roomIds: room._id },
-        });
+        await Floor.findByIdAndUpdate(
+          oldFloorId,
+          { $pull: { roomIds: room._id } },
+          { session }
+        );
       }
 
       // Add to new floor (avoid duplicates)
       await Floor.findByIdAndUpdate(
         newFloorId,
-        { $addToSet: { roomIds: room._id } } // prevents duplicates
+        { $addToSet: { roomIds: room._id } }, // prevents duplicates
+        { session }
       );
     }
 
-    // ✅ Log update action
+    await session.commitTransaction();
+    session.endSession();
+
+    // ✅ Log update action (non-blocking)
     try {
       await PropertyLog.create({
         propertyId: room.propertyId,
@@ -494,6 +553,8 @@ export const updateRoom = async (data) => {
       data: updatedRoom,
     };
   } catch (error) {
+    await session.abortTransaction();
+    session.endSession();
     console.error("❌ Error in updateRoom service:", error);
     return {
       status: 500,
@@ -503,26 +564,59 @@ export const updateRoom = async (data) => {
 };
 
 export const deleteRoom = async (data) => {
-  try {
-    const { id, adminName } = data;
+  const { id, adminName } = data;
+  if (!id) {
+    return { status: 400, message: "Room ID is required" };
+  }
 
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
     // ✅ Find and delete the room
-    const deletedRoom = await Room.findByIdAndDelete(id);
+    const deletedRoom = await Room.findByIdAndDelete(id).session(session);
 
     if (!deletedRoom) {
+      await session.abortTransaction();
+      session.endSession();
       return { status: 404, message: "Room not found" };
     }
 
-    // ✅ Fetch the property for logging
-    const property = await Property.findById(deletedRoom.propertyId);
-    if (property) {
+    // ✅ Update property counts: decrement totalBeds and occupiedBeds
+    const propertyUpdate = {
+      $inc: {
+        totalBeds: -deletedRoom.roomCapacity,
+        occupiedBeds: -deletedRoom.occupant,
+      }
+    };
+
+    const updatedProperty = await Property.findByIdAndUpdate(
+      deletedRoom.propertyId,
+      propertyUpdate,
+      { new: true, session }
+    );
+
+    // ✅ Pull the room ID from the floor if assigned
+    if (deletedRoom.floorId) {
+      await Floor.findByIdAndUpdate(
+        deletedRoom.floorId,
+        { $pull: { roomIds: deletedRoom._id } },
+        { session }
+      );
+    }
+
+    await session.commitTransaction();
+    session.endSession();
+
+    // ✅ Log delete action (non-blocking, outside of transaction)
+    if (updatedProperty) {
       try {
         await PropertyLog.create({
-          propertyId: property._id,
+          propertyId: updatedProperty._id,
           action: "delete",
           category: "property",
           changedByName: adminName,
-          message: `Room ${deletedRoom.roomNo} deleted from property "${property.propertyName}" by ${adminName}`,
+          message: `Room ${deletedRoom.roomNo} deleted from property "${updatedProperty.propertyName}" by ${adminName}`,
         });
       } catch (logError) {
         console.error("Failed to save property log (deleteRoom):", logError);
@@ -535,6 +629,8 @@ export const deleteRoom = async (data) => {
       data: deletedRoom,
     };
   } catch (error) {
+    await session.abortTransaction();
+    session.endSession();
     console.error("Error deleting room:", error);
     return {
       status: 500,
@@ -545,13 +641,17 @@ export const deleteRoom = async (data) => {
 
 export const getRoomsByPropertyId = async (data) => {
   try {
-    const { propertyId } = data;
+    const { propertyId, sortOrder = "asc" } = data;
 
     if (!propertyId) {
       return { status: 400, message: "PropertyId is required" };
     }
 
-    const rooms = await Room.find({ propertyId });
+    const sortDirection = sortOrder === "desc" || sortOrder === -1 ? -1 : 1;
+
+    const rooms = await Room.find({ propertyId })
+      .sort({ roomNo: sortDirection })
+      .collation({ locale: "en", numericOrdering: true });
 
     if (!rooms || rooms.length === 0) {
       return {
@@ -595,6 +695,7 @@ export const getRoomOccupants = async (data) => {
       for (const user of userData.body) {
         occupants.push({
           occupantDetails: {
+            _id: user._id,
             name: user.name,
             contact: user.contact,
             userType: user.userType,
@@ -630,7 +731,7 @@ export const getRoomOccupants = async (data) => {
 
 export const getAvailableRoomsByProperty = async (data) => {
   try {
-    const { propertyId } = data;
+    const { propertyId, gender } = data;
 
     if (!propertyId) {
       return { status: 400, message: "propertyId is required" };
@@ -642,10 +743,76 @@ export const getAvailableRoomsByProperty = async (data) => {
       vacantSlot: { $ne: 0 },
     };
 
-    const rooms = await Room.find(roomFilter);
+    const sortDirection = data.sortOrder === "desc" || data.sortOrder === -1 ? -1 : 1;
+    let rooms = await Room.find(roomFilter)
+      .sort({ roomNo: sortDirection })
+      .collation({ locale: "en", numericOrdering: true });
+    // console.log("rooms", rooms);
+
+    // If gender is provided, filter rooms by occupants' gender
+    if (gender) {
+      const filteredRooms = [];
+
+      for (const room of rooms) {
+        if (!room.roomOccupants || room.roomOccupants.length === 0) {
+          // Empty rooms are available
+          filteredRooms.push(room);
+          continue;
+        }
+
+        // Get occupant user IDs
+        const occupantUserIds = room.roomOccupants
+          .filter((occ) => occ.userId)
+          .map((occ) => occ.userId.toString());
+
+        if (occupantUserIds.length === 0) {
+          filteredRooms.push(room);
+          continue;
+        }
+
+        try {
+          const usersResponse = await sendRPCRequest(
+            USER_PATTERN.USER.GET_BULK_USER_BY_ID,
+            { userIds: occupantUserIds },
+          );
+
+          if (
+            usersResponse &&
+            usersResponse.status === 200 &&
+            usersResponse.body?.success
+          ) {
+            const users = usersResponse.body.data || [];
+            const isMatch =
+              users.length > 0 &&
+              users.every(
+                (u) =>
+                  u.personalDetails?.gender?.toLowerCase() ===
+                  gender.toLowerCase(),
+              );
+            console.log(`[Room ${room.roomNo}] isMatch:`, isMatch);
+
+            if (isMatch) {
+              filteredRooms.push(room);
+            }
+          } else {
+            console.warn(
+              `Could not verify genders for room ${room.roomNo} occupants`,
+            );
+          }
+        } catch (rpcError) {
+          console.error(
+            "Error fetching bulk users for gender validation:",
+            rpcError,
+          );
+        }
+      }
+
+      rooms = filteredRooms;
+    }
+    // console.log("rooms1", rooms);
 
     const property = await Property.findById(propertyId).select(
-      "sharingPrices deposit"
+      "sharingPrices deposit",
     );
 
     if (!property) {
@@ -685,7 +852,10 @@ export const getAllHeavensRooms = async (data) => {
       query.propertyId = data.propertyId;
     }
 
-    const rooms = await Room.find(query);
+    const sortDirection = data.sortOrder === "desc" || data.sortOrder === -1 ? -1 : 1;
+    const rooms = await Room.find(query)
+      .sort({ roomNo: sortDirection })
+      .collation({ locale: "en", numericOrdering: true });
     if (!rooms || rooms.length === 0) {
       return { status: 404, message: "No Heavens rooms found" };
     }
@@ -715,7 +885,7 @@ export const getRoomsByFloorId = async (data) => {
     // ✅ Check if floor exists
     const floor = await Floor.findById(floorId).populate(
       "propertyId",
-      "propertyName propertyId"
+      "propertyName propertyId",
     );
     if (!floor) {
       return {
@@ -725,10 +895,11 @@ export const getRoomsByFloorId = async (data) => {
       };
     }
 
-    // ✅ Fetch rooms belonging to this floor
+    const sortDirection = data.sortOrder === "desc" || data.sortOrder === -1 ? -1 : 1;
     const rooms = await Room.find({ floorId })
       .populate("propertyId", "propertyName propertyId")
-      .sort({ roomNo: 1 }); // Sort by room number
+      .sort({ roomNo: sortDirection })
+      .collation({ locale: "en", numericOrdering: true });
 
     if (!rooms || rooms.length === 0) {
       return {
@@ -752,6 +923,128 @@ export const getRoomsByFloorId = async (data) => {
       status: 500,
       message: "Server error while fetching rooms by floor ID",
       error: error.message,
+    };
+  }
+};
+
+export const getRoomById = async (data) => {
+  try {
+    const { roomId } = data;
+    if (!roomId) {
+      return { status: 400, message: "roomId is required" };
+    }
+
+    const room = await Room.findById(roomId);
+    if (!room) {
+      return { status: 404, message: "Room not found" };
+    }
+
+    return {
+      status: 200,
+      data: room,
+    };
+  } catch (error) {
+    console.error("❌ Error in getRoomById service:", error);
+    return {
+      status: 500,
+      message: error.message || "Server error while fetching room",
+    };
+  }
+};
+
+export const getAvailableRoomsForChange = async (data) => {
+  try {
+    const { propertyId, sharingType, gender, currentRoomId } = data;
+    if (!propertyId || !sharingType) {
+      return {
+        status: 400,
+        message: "propertyId and sharingType are required",
+      };
+    }
+
+    const roomFilter = {
+      propertyId,
+      sharingType,
+      status: "available",
+      vacantSlot: { $gt: 0 },
+    };
+
+    if (currentRoomId) {
+      roomFilter._id = { $ne: new mongoose.Types.ObjectId(currentRoomId) };
+    }
+
+    const sortDirection = data.sortOrder === "desc" || data.sortOrder === -1 ? -1 : 1;
+    let rooms = await Room.find(roomFilter)
+      .sort({ roomNo: sortDirection })
+      .collation({ locale: "en", numericOrdering: true });
+
+    // If gender is provided, filter rooms by occupants' gender
+    if (gender) {
+      const filteredRooms = [];
+
+      for (const room of rooms) {
+        if (!room.roomOccupants || room.roomOccupants.length === 0) {
+          // Empty rooms are available
+          filteredRooms.push(room);
+          continue;
+        }
+
+        // Get occupant user IDs
+        const occupantUserIds = room.roomOccupants
+          .filter((occ) => occ.userId)
+          .map((occ) => occ.userId.toString());
+
+        if (occupantUserIds.length === 0) {
+          filteredRooms.push(room);
+          continue;
+        }
+
+        try {
+          const usersResponse = await sendRPCRequest(
+            USER_PATTERN.USER.GET_BULK_USER_BY_ID,
+            { userIds: occupantUserIds },
+          );
+
+          if (
+            usersResponse &&
+            usersResponse.status === 200 &&
+            usersResponse.body?.success
+          ) {
+            const users = usersResponse.body.data || [];
+            const isMatch = users.every(
+              (u) =>
+                u.personalDetails?.gender?.toLowerCase() ===
+                gender.toLowerCase(),
+            );
+
+            if (isMatch) {
+              filteredRooms.push(room);
+            }
+          } else {
+            console.warn(
+              `Could not verify genders for room ${room.roomNo} occupants`,
+            );
+          }
+        } catch (rpcError) {
+          console.error(
+            "Error fetching bulk users for gender validation:",
+            rpcError,
+          );
+        }
+      }
+
+      rooms = filteredRooms;
+    }
+
+    return {
+      status: 200,
+      data: rooms,
+    };
+  } catch (error) {
+    console.error("❌ Error in getAvailableRoomsForChange service:", error);
+    return {
+      status: 500,
+      message: error.message || "Server error while fetching available rooms",
     };
   }
 };

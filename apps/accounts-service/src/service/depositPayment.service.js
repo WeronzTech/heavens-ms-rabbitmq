@@ -1,9 +1,9 @@
 import mongoose from "mongoose";
 import { sendRPCRequest } from "../../../../libs/common/rabbitMq.js";
 import {
-  createRazorpayOrderId,
-  verifyPayment as verifyRazorpaySignature,
-} from "../../../../libs/common/razorpay.js";
+  initiateEasebuzzPayment,
+  verifyEasebuzzPayment as verifyEasebuzzSignature,
+} from "../../../../libs/common/easebuzz.js";
 import { USER_PATTERN } from "../../../../libs/patterns/user/user.pattern.js";
 import Deposits from "../models/depositPayments.model.js";
 import { createAccountLog } from "./accountsLog.service.js";
@@ -13,13 +13,15 @@ import { ACCOUNT_SYSTEM_NAMES } from "../config/accountMapping.config.js";
 import { PROPERTY_PATTERN } from "../../../../libs/patterns/property/property.pattern.js";
 import moment from "moment";
 import emailService from "../../../../libs/email/email.service.js";
+import { CLIENT_PATTERN } from "../../../../libs/patterns/client/client.pattern.js";
+import { checkDuplicateTransactionId } from "../utils/transactionValidator.js";
 
 const generateReceiptNumber = async (property, session) => {
   const monthYear = moment().format("YYYY-MM");
   const counter = await ReceiptCounter.findOneAndUpdate(
     { propertyId: property.propertyId, monthYear },
     { $inc: { sequence: 1 } },
-    { new: true, upsert: true, session }
+    { new: true, upsert: true, session },
   );
 
   const seq = String(counter.sequence).padStart(4, "0");
@@ -29,7 +31,7 @@ const generateReceiptNumber = async (property, session) => {
 
   // Example format: REC-GHS-202510-0007
   const receiptNumber = `HVNS-${propertyCode}-${moment().format(
-    "YYYYMM"
+    "YYYYMM",
   )}-${seq}`;
 
   return receiptNumber;
@@ -220,8 +222,10 @@ const processAndRecordDepositPayment = async ({
   paymentDate,
   transactionId = null,
   collectedBy = "",
-  razorpayDetails = {},
+  collectedById = null,
+  easebuzzDetails = {},
   remarks = "",
+  createdBy,
 }) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -230,7 +234,7 @@ const processAndRecordDepositPayment = async ({
     // Fetch user
     const userResponse = await sendRPCRequest(
       USER_PATTERN.USER.GET_USER_BY_ID,
-      { userId }
+      { userId },
     );
 
     if (!userResponse.body.success) {
@@ -254,7 +258,7 @@ const processAndRecordDepositPayment = async ({
 
     if (amount > pendingTotal) {
       throw new Error(
-        `Entered amount ₹${amount} exceeds pending deposit ₹${pendingTotal}.`
+        `Entered amount ₹${amount} exceeds pending deposit ₹${pendingTotal}.`,
       );
     }
 
@@ -263,7 +267,7 @@ const processAndRecordDepositPayment = async ({
     // -------------------------------------------------------------------
     const refundablePaidAlready = Math.min(
       depositAmountPaid,
-      refundableDeposit
+      refundableDeposit,
     );
 
     const nonRefundablePaidAlready = depositAmountPaid - refundablePaidAlready;
@@ -330,7 +334,7 @@ const processAndRecordDepositPayment = async ({
       receiptNumber,
       userId: user._id,
       remarks,
-      ...razorpayDetails,
+      ...easebuzzDetails,
     });
 
     await newDeposit.save({ session });
@@ -378,7 +382,7 @@ const processAndRecordDepositPayment = async ({
         referenceId: newDeposit._id,
         referenceType: "Deposits",
       },
-      { session }
+      { session },
     );
 
     // -------------------------------------------------------------------
@@ -389,7 +393,7 @@ const processAndRecordDepositPayment = async ({
       {
         userId,
         userData: { stayDetails: stay },
-      }
+      },
     );
 
     if (!updateUserResponse.body.success) {
@@ -417,6 +421,24 @@ const processAndRecordDepositPayment = async ({
     });
 
     await session.commitTransaction();
+    if (paymentMethod === "Cash" && collectedById) {
+      setImmediate(async () => {
+        try {
+          await sendRPCRequest(CLIENT_PATTERN.PETTYCASH.ADD_PETTYCASH, {
+            inHandAmount: amount,
+            inAccountAmount: 0,
+            manager: collectedById,
+            managerName: collectedBy,
+            date: paymentDate,
+            notes: `Deposit received from ${user.name}`,
+            createdBy,
+            paymentMode: "cash",
+          });
+        } catch (err) {
+          console.error("Petty cash async error:", err.message);
+        }
+      });
+    }
 
     return {
       success: true,
@@ -440,7 +462,7 @@ export const processAndRecordRefundPayment = async ({
   paymentDate,
   transactionId = null,
   handledBy = "",
-  razorpayDetails = {},
+  easebuzzDetails = {},
   remarks = "",
 }) => {
   const session = await mongoose.startSession();
@@ -449,7 +471,7 @@ export const processAndRecordRefundPayment = async ({
   try {
     const userResponse = await sendRPCRequest(
       USER_PATTERN.USER.GET_USER_BY_ID,
-      { userId }
+      { userId },
     );
     if (!userResponse.body.success) {
       throw new Error(userResponse.message || "User not found.");
@@ -464,17 +486,30 @@ export const processAndRecordRefundPayment = async ({
 
     if (amountNumber !== refundableNumber) {
       throw new Error(
-        `Refund amount must exactly match the refundable deposit (${refundableNumber}).`
+        `Refund amount must exactly match the refundable deposit (${refundableNumber}).`,
       );
     }
 
     user.stayDetails.depositStatus = "refunded";
     const status = "Refunded";
 
+    if (transactionId) {
+      const duplicateCheck = await checkDuplicateTransactionId(transactionId);
+      if (duplicateCheck.isDuplicate) {
+        await session.abortTransaction();
+        return {
+          success: false,
+          status: 400,
+          message: duplicateCheck.message,
+        };
+      }
+    }
+
     // Create the Payment Record
     const newDeposit = new Deposits({
       name: user.name,
       userType: user.userType,
+      contact: user.contact,
       nonRefundableDeposit: user.stayDetails?.nonRefundableDeposit || 0,
       refundableDeposit: user.stayDetails?.refundableDeposit || 0,
       amountPaid: amount,
@@ -487,7 +522,7 @@ export const processAndRecordRefundPayment = async ({
       userId: user._id,
       remarks,
       isRefund: true,
-      ...razorpayDetails,
+      ...easebuzzDetails,
     });
 
     await newDeposit.save({ session });
@@ -507,6 +542,15 @@ export const processAndRecordRefundPayment = async ({
         ? ACCOUNT_SYSTEM_NAMES.ASSET_CORE_CASH
         : ACCOUNT_SYSTEM_NAMES.ASSET_CORE_BANK;
 
+    // console.log("User", {
+    //   transactions: [
+    //     {
+    //       systemName: ACCOUNT_SYSTEM_NAMES.LIABILITY_SECURITY_DEPOSIT,
+    //       debit: Number(amount),
+    //     },
+    //     { systemName: paymentAccount, credit: Number(amount) },
+    //   ],
+    // });
     await createJournalEntry(
       {
         date: newDeposit.paymentDate,
@@ -514,15 +558,15 @@ export const processAndRecordRefundPayment = async ({
         propertyId: newDeposit.property,
         transactions: [
           {
-            accountName: ACCOUNT_SYSTEM_NAMES.LIABILITY_SECURITY_DEPOSIT,
+            systemName: ACCOUNT_SYSTEM_NAMES.LIABILITY_SECURITY_DEPOSIT,
             debit: Number(amount),
           },
-          { accountName: paymentAccount, credit: Number(amount) },
+          { systemName: paymentAccount, credit: Number(amount) },
         ],
         referenceId: newDeposit._id,
         referenceType: "Deposit", // Use 'Deposit' for consistency
       },
-      { session }
+      { session },
     );
 
     // Update user via RPC
@@ -533,7 +577,7 @@ export const processAndRecordRefundPayment = async ({
         userData: {
           stayDetails: user.stayDetails,
         },
-      }
+      },
     );
 
     if (!updateUserResponse.body.success) {
@@ -548,7 +592,9 @@ export const processAndRecordRefundPayment = async ({
       data: newDeposit,
     };
   } catch (error) {
-    await session.abortTransaction();
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
     console.error("Error during refund processing:", error);
     return { success: false, status: 400, message: error.message };
   } finally {
@@ -571,7 +617,7 @@ export const initiateOnlineDepositPayment = async (data) => {
 
     const userResponse = await sendRPCRequest(
       USER_PATTERN.USER.GET_USER_BY_ID,
-      { userId }
+      { userId },
     );
     if (!userResponse.body.success) {
       return { success: false, status: 404, message: "User not found." };
@@ -581,18 +627,20 @@ export const initiateOnlineDepositPayment = async (data) => {
     const propertyId = user.stayDetails?.propertyId;
     let keyId = null;
     let keySecret = null;
+    let subMerchantId = null;
 
     if (propertyId) {
       const propertyResponse = await sendRPCRequest(
         PROPERTY_PATTERN.PROPERTY.GET_PROPERTY_BY_ID,
-        { id: propertyId }
+        { id: propertyId },
       );
       if (
         propertyResponse.success &&
-        propertyResponse.data?.razorpayCredentials
+        propertyResponse.data?.easebuzzCredentials
       ) {
-        keyId = propertyResponse.data.razorpayCredentials.keyId;
-        keySecret = propertyResponse.data.razorpayCredentials.keySecret;
+        keyId = propertyResponse.data.easebuzzCredentials.key;
+        keySecret = propertyResponse.data.easebuzzCredentials.salt;
+        subMerchantId = propertyResponse.data.easebuzzCredentials.subMerchantId;
       }
     }
 
@@ -613,16 +661,25 @@ export const initiateOnlineDepositPayment = async (data) => {
       };
     }
 
-    const razorpayResponse = await createRazorpayOrderId(
-      paymentAmount,
-      keyId,
-      keySecret
-    );
-    if (!razorpayResponse.success) {
+    const easebuzzResponse = await initiateEasebuzzPayment({
+      amount: paymentAmount,
+      productinfo: "Deposit Payment",
+      firstname: user.name,
+      email: user.email,
+      phone: user.contact,
+      surl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/payment-success`,
+      furl: `${process.env.FRONTEND_URL || "http://localhost:3000"}/payment-failure`,
+      key: keyId,
+      salt: keySecret,
+      merchantId: subMerchantId,
+    });
+
+    if (!easebuzzResponse.success) {
       return {
         success: false,
         status: 500,
         message: "Failed to create payment order.",
+        error: easebuzzResponse.error,
       };
     }
 
@@ -631,10 +688,11 @@ export const initiateOnlineDepositPayment = async (data) => {
       status: 200,
       message: "Order created successfully.",
       data: {
-        orderId: razorpayResponse.orderId,
+        access_key: easebuzzResponse.access_key,
+        orderId: easebuzzResponse.txnid,
         amount: paymentAmount,
         name: "Heavens Living",
-        keyId: keyId || process.env.RAZORPAY_KEY_ID,
+        key: keyId || process.env.EASEBUZZ_KEY,
         prefill: { name: user.name, email: user.email, contact: user.contact },
       },
     };
@@ -645,19 +703,13 @@ export const initiateOnlineDepositPayment = async (data) => {
 };
 
 export const verifyAndRecordOnlineDepositPayment = async (data) => {
-  const {
-    razorpay_order_id,
-    razorpay_payment_id,
-    razorpay_signature,
-    userId,
-    amount,
-  } = data;
+  const { txnid, easepayid, hash, status, userId, amount, ...rest } = data;
 
   let keySecret = null;
   try {
     const userResponse = await sendRPCRequest(
       USER_PATTERN.USER.GET_USER_BY_ID,
-      { userId }
+      { userId },
     );
     if (userResponse.body.success) {
       const user = userResponse.body.data;
@@ -665,13 +717,13 @@ export const verifyAndRecordOnlineDepositPayment = async (data) => {
       if (propertyId) {
         const propertyResponse = await sendRPCRequest(
           PROPERTY_PATTERN.PROPERTY.GET_PROPERTY_BY_ID,
-          { id: propertyId }
+          { id: propertyId },
         );
         if (
           propertyResponse.success &&
-          propertyResponse.data?.razorpayCredentials
+          propertyResponse.data?.easebuzzCredentials
         ) {
-          keySecret = propertyResponse.data.razorpayCredentials.keySecret;
+          keySecret = propertyResponse.data.easebuzzCredentials.salt;
         }
       }
     }
@@ -679,32 +731,37 @@ export const verifyAndRecordOnlineDepositPayment = async (data) => {
     console.error("Error fetching property credentials:", error);
   }
 
-  const isVerified = await verifyRazorpaySignature(
+  const isVerified = verifyEasebuzzSignature(
     {
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature,
+      txnid,
+      easepayid,
+      hash,
+      status,
+      amount,
+      ...rest,
     },
-    keySecret
+    keySecret,
   );
-  if (!isVerified) {
+  console.log("Is verified", isVerified, status, keySecret);
+  if (!isVerified || status !== "success") {
     return {
       success: false,
       status: 400,
-      message: "Payment verification failed. Invalid signature.",
+      message:
+        "Payment verification failed. Invalid signature or payment status not successful.",
     };
   }
 
   return await processAndRecordDepositPayment({
     userId,
     amount: Number(amount),
-    paymentMethod: "Razorpay",
-    razorpayDetails: {
-      razorpayOrderId: razorpay_order_id,
-      razorpayPaymentId: razorpay_payment_id,
-      razorpaySignature: razorpay_signature,
+    paymentMethod: "Easebuzz",
+    easebuzzDetails: {
+      easebuzzTxnId: txnid,
+      easebuzzPaymentId: easepayid,
+      easebuzzHash: hash,
     },
-    transactionId: razorpay_payment_id,
+    transactionId: easepayid,
   });
 };
 
@@ -715,9 +772,11 @@ export const recordManualDepositPayment = async (data) => {
     paymentMethod,
     paymentDate,
     collectedBy,
+    collectedById,
     transactionId,
     remarks,
   } = data;
+
   if (!["Cash", "UPI", "Bank Transfer", "Card"].includes(paymentMethod)) {
     return {
       success: false,
@@ -735,13 +794,13 @@ export const recordManualDepositPayment = async (data) => {
   }
 
   if (transactionId) {
-    const existingTxn = await Deposits.findOne({ transactionId });
+    const duplicateCheck = await checkDuplicateTransactionId(transactionId);
 
-    if (existingTxn) {
+    if (duplicateCheck.isDuplicate) {
       return {
         success: false,
         status: 400,
-        message: "This transaction ID already exists.",
+        message: duplicateCheck.message,
       };
     }
   }
@@ -752,6 +811,7 @@ export const recordManualDepositPayment = async (data) => {
     paymentMethod,
     paymentDate,
     collectedBy,
+    collectedById,
     transactionId,
     remarks,
   });
@@ -770,7 +830,7 @@ export const getAllDepositPayments = async (data) => {
       paymentYear,
       search,
     } = data;
-    console.log(data);
+
     // Create separate filters for main query and aggregation
     const mainQueryFilter = {};
     const aggregationFilter = {};
@@ -865,7 +925,7 @@ export const getAllDepositPayments = async (data) => {
     // ✅ Build received & refunded filters dynamically
     let receivedMatch = {};
     let refundedMatch = {};
-    console.log(aggregationFilter);
+    // console.log(aggregationFilter);
     if (typeof isRefund !== "undefined") {
       const refundFlag = isRefund === true || isRefund === "true";
       if (refundFlag) {

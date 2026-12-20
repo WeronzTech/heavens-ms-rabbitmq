@@ -26,6 +26,7 @@ export const addInventory = async (data) => {
       lowStockQuantity,
       kitchenId,
       categoryId,
+      subCategoryId,
       pricePerUnit,
       userAuth,
     } = data;
@@ -123,6 +124,7 @@ export const addInventory = async (data) => {
       lowStockQuantity,
       kitchenId,
       categoryId,
+      subCategoryId,
       pricePerUnit,
       totalCost,
     });
@@ -158,7 +160,7 @@ export const addInventory = async (data) => {
         });
       } catch (rpcError) {
         console.error(
-          `[InventoryService] Failed to create journal entry for inventory ${newItem._id}: ${rpcError.message}`
+          `[InventoryService] Failed to create journal entry for inventory ${newItem._id}: ${rpcError.message}`,
         );
       }
     }
@@ -210,6 +212,7 @@ export const getInventory = async (data) => {
     const total = await Inventory.countDocuments(query);
     const inventoryData = await Inventory.find(query)
       .populate("categoryId")
+      .populate("subCategoryId")
       .skip((page - 1) * limit)
       .limit(+limit)
       .sort({ createdAt: -1 });
@@ -231,6 +234,7 @@ export const editInventory = async (data) => {
       inventoryId,
       productName,
       categoryId,
+      subCategoryId,
       kitchenId,
       stockQuantity,
       quantityType,
@@ -273,13 +277,39 @@ export const editInventory = async (data) => {
         "productName",
         item.productName,
         productName,
-        `Name changed from "${item.productName}" to "${productName}"`
+        `Name changed from "${item.productName}" to "${productName}"`,
       );
       item.productName = productName;
     }
     if (categoryId && item.categoryId.toString() !== categoryId) {
       createLog("categoryId", item.categoryId, categoryId, "Category changed.");
       item.categoryId = categoryId;
+    }
+
+    // if (
+    //   subCategoryId &&
+    //   item.subCategoryId?.toString() !== subCategoryId
+    // ) {
+    //   createLog(
+    //     "subCategoryId",
+    //     item.subCategoryId,
+    //     subCategoryId,
+    //     "Sub Category changed."
+    //   );
+
+    //   item.subCategoryId = subCategoryId;
+    // }
+    const oldSubCategory = item.subCategoryId?.toString() || null;
+    const newSubCategory = subCategoryId || null;
+    if (oldSubCategory !== newSubCategory) {
+      createLog(
+        "subCategoryId",
+        oldSubCategory,
+        newSubCategory,
+        "Sub Category changed."
+      );
+
+      item.subCategoryId = newSubCategory;
     }
     // Similar checks for other fields...
 
@@ -321,7 +351,7 @@ export const deleteInventory = async ({ inventoryId, userAuth }) => {
 
 export const useInventory = async (data) => {
   try {
-    const { inventoryId, quantity, kitchenId, userAuth } = data;
+    const { inventoryId, quantity, kitchenId, userAuth, date } = data;
     if (!kitchenId)
       return { success: false, status: 400, message: "kitchenId is required" };
 
@@ -348,6 +378,7 @@ export const useInventory = async (data) => {
       operation: "remove",
       performedBy: userAuth,
       notes: "Daily usage",
+      date: date ? new Date(date) : new Date(),
     });
 
     return { success: true, status: 200, data: item };
@@ -547,9 +578,8 @@ export const getInventoryById = async ({ inventoryId }) => {
   try {
     if (!inventoryId)
       return { success: false, status: 400, message: "Invalid inventory ID" };
-    const inventoryItem = await Inventory.findById(inventoryId).populate(
-      "categoryId"
-    );
+    const inventoryItem =
+      await Inventory.findById(inventoryId).populate("categoryId");
     if (!inventoryItem)
       return {
         success: false,

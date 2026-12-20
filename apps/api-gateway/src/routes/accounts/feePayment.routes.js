@@ -3,6 +3,7 @@ import {
   addFeePaymentController,
   getFeePaymentController,
   getAllFeePaymentsController,
+  downloadFeePaymentsCsv,
   initiateOnlinePayment,
   recordManualPayment,
   updateFeePaymentController,
@@ -17,10 +18,12 @@ import {
   getLatestFeePaymentByUserId,
   getFeePaymentsAnalytics,
   getTransactionHistoryByUserId,
+  getSponsoredPayments,
+  getUserPaidAndPendingMonths,
 } from "../../controllers/accounts/feePayments.controller.js";
-import { isAuthenticated } from "../../middleware/isAuthenticated.js";
-import { hasPermission } from "../../middleware/hasPermission.js";
-import { PERMISSIONS } from "../../../../../libs/common/permissions.list.js";
+import {isAuthenticated} from "../../middleware/isAuthenticated.js";
+import {hasPermission} from "../../middleware/hasPermission.js";
+import {PERMISSIONS} from "../../../../../libs/common/permissions.list.js";
 
 const feePaymentRoutes = express.Router();
 
@@ -73,12 +76,22 @@ feePaymentRoutes.get(
 );
 
 feePaymentRoutes.get(
+  "/download-csv",
+  hasPermission(PERMISSIONS.TRANSACTIONS_VIEW),
+  downloadFeePaymentsCsv,
+);
+
+feePaymentRoutes.get(
   "/get_all_payments",
   hasPermission(PERMISSIONS.TRANSACTIONS_VIEW),
   getAllAccountsPaymentController,
 );
 
 feePaymentRoutes.get("/user-payments", getUserPaymentsController);
+
+feePaymentRoutes.get("/sponsored-payments", getSponsoredPayments);
+
+feePaymentRoutes.get("/paid-pending-months", getUserPaidAndPendingMonths);
 
 feePaymentRoutes.get(
   "/transactionHistory/:userId",

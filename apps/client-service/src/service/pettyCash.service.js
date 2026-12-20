@@ -1,12 +1,10 @@
 import PettyCash from "../models/pettyCash.model.js";
 import Manager from "../models/manager.model.js";
 import mongoose from "mongoose";
-import { sendRPCRequest } from "../../../../libs/common/rabbitMq.js";
-import { ACCOUNTS_PATTERN } from "../../../../libs/patterns/accounts/accounts.pattern.js";
-import { ACCOUNT_SYSTEM_NAMES } from "../../../accounts-service/src/config/accountMapping.config.js";
+import {sendRPCRequest} from "../../../../libs/common/rabbitMq.js";
+import {ACCOUNTS_PATTERN} from "../../../../libs/patterns/accounts/accounts.pattern.js";
+import {ACCOUNT_SYSTEM_NAMES} from "../../../accounts-service/src/config/accountMapping.config.js";
 import PettyCashTransaction from "../models/pettyCashTransaction.model.js";
-
-
 
 // const ACCOUNT_NAMES_CONST = {
 //   PETTY_CASH: "Petty Cash",
@@ -37,12 +35,27 @@ export const addPettyCash = async (data) => {
       };
     }
 
-    let pettyCash = await PettyCash.findOne({ manager });
+    if (transactionId) {
+      const existingExpense = await PettyCashTransaction.findOne({
+        transactionId,
+      });
+      if (existingExpense) {
+        return {
+          success: false,
+          status: 400,
+          message: `Transaction ID "${transactionId}" already exists`,
+        };
+      }
+    }
+
+    const finalManagerName = managerName || client.name || "Manager";
+
+    let pettyCash = await PettyCash.findOne({manager});
 
     if (!pettyCash) {
       pettyCash = await PettyCash.create({
         manager,
-        managerName,
+        managerName: finalManagerName,
         inHandAmount: 0,
         inAccountAmount: 0,
       });
@@ -57,7 +70,7 @@ export const addPettyCash = async (data) => {
     await PettyCashTransaction.create({
       pettyCash: pettyCash._id,
       manager,
-      managerName,
+      managerName: finalManagerName,
       inHandAmount: Number(inHandAmount || 0),
       inAccountAmount: Number(inAccountAmount || 0),
       balanceAfter: {
@@ -72,6 +85,7 @@ export const addPettyCash = async (data) => {
       createdBy,
       createdByName,
       paymentMode,
+      type: "ADD_FUNDS",
     });
 
     const transactions = [];
@@ -106,7 +120,7 @@ export const addPettyCash = async (data) => {
       try {
         await sendRPCRequest(ACCOUNTS_PATTERN.ACCOUNTING.CREATE_JOURNAL_ENTRY, {
           date: new Date(),
-          description: `Petty cash top-up for ${managerName}`,
+          description: `Petty cash top-up for ${finalManagerName}`,
           // propertyId: property._id || property,
           transactions,
           referenceId: pettyCash._id,
@@ -146,17 +160,97 @@ export const addPettyCash = async (data) => {
   }
 };
 
+// export const getPettyCash = async (data = {}) => {
+//   try {
+//     const {propertyId, managerId} = data;
+//     let filter = {};
+//     console.log(data);
+//     // 🔹 CASE 1: If managerId is provided
+//     if (managerId) {
+//       const managerQuery = {
+//         _id: new mongoose.Types.ObjectId(managerId),
+//       };
+
+//       // If propertyId is also provided, validate manager belongs to property
+//       if (propertyId) {
+//         managerQuery.propertyId = new mongoose.Types.ObjectId(propertyId);
+//       }
+
+//       const manager = await Manager.findOne(managerQuery).select("_id");
+
+//       if (!manager) {
+//         return {
+//           success: false,
+//           status: 404,
+//           message: "Manager not found for this property",
+//           data: [],
+//         };
+//       }
+
+//       filter.manager = manager._id;
+//     }
+
+//     // 🔹 CASE 2: If NO managerId but propertyId exists
+//     else if (propertyId) {
+//       const managers = await Manager.find({
+//         propertyId: new mongoose.Types.ObjectId(propertyId),
+//       }).select("_id");
+
+//       const managerIds = managers.map((m) => m._id);
+
+//       if (managerIds.length === 0) {
+//         return {
+//           success: true,
+//           status: 200,
+//           message: "No managers found for this property",
+//           data: [],
+//         };
+//       }
+
+//       filter.manager = {$in: managerIds};
+//     }
+//     console.log("cxxxxxcxcxxxxxxx");
+
+//     console.log(filter);
+//     // 🔹 CASE 3: If neither propertyId nor managerId → return all
+//     const pettyCashRecords = await PettyCash.find(filter).lean();
+
+//     return {
+//       success: true,
+//       status: 200,
+//       data: pettyCashRecords,
+//     };
+//   } catch (error) {
+//     console.error("Petty cash fetch error:", error);
+//     return {
+//       success: false,
+//       status: 500,
+//       message: "Failed to fetch petty cash records",
+//       error: error.message,
+//       data: null,
+//     };
+//   }
+// };
+
 export const getPettyCash = async (data = {}) => {
   try {
-    const { propertyId, managerId } = data;
-    let filter = {};
+    const {propertyId, managerId} = data;
 
-    if (propertyId && managerId) {
-      // both property + manager
-      const manager = await Manager.findOne({
+    let managers = [];
+
+    // 🔹 CASE 1: Specific manager
+    if (managerId) {
+      const managerQuery = {
         _id: new mongoose.Types.ObjectId(managerId),
-        propertyId: new mongoose.Types.ObjectId(propertyId),
-      }).select("_id");
+      };
+
+      if (propertyId) {
+        managerQuery.propertyId = new mongoose.Types.ObjectId(propertyId);
+      }
+
+      const manager = await Manager.findOne(managerQuery).select(
+        "_id name createdAt updatedAt",
+      );
 
       if (!manager) {
         return {
@@ -166,29 +260,197 @@ export const getPettyCash = async (data = {}) => {
           data: [],
         };
       }
-      filter.manager = manager._id;
-    } else if (managerId) {
-      // only managerId
-      filter.manager = new mongoose.Types.ObjectId(managerId);
-    } else if (propertyId) {
-      // only propertyId → get all managers of this property
-      const managers = await Manager.find({
-        propertyId: { $in: [new mongoose.Types.ObjectId(propertyId)] },
-      }).select("_id");
 
-      filter.manager = { $in: managers.map((m) => m._id) };
+      managers = [manager];
     }
-    // else: no propertyId & no managerId → return all
 
-    const pettyCashRecords = await PettyCash.find(filter).lean();
+    // 🔹 CASE 2: Property managers
+    else if (propertyId) {
+      managers = await Manager.find({
+        propertyId: new mongoose.Types.ObjectId(propertyId),
+      }).select("_id name createdAt updatedAt");
 
+      if (managers.length === 0) {
+        return {
+          success: true,
+          status: 200,
+          message: "No managers found for this property",
+          data: [],
+        };
+      }
+    }
+
+    // 🔹 CASE 3: ALL managers (🔥 FIX)
+    else {
+      managers = await Manager.find({}).select("_id name createdAt updatedAt");
+    }
+    console.log(managers);
+    const managerIds = managers.map((m) => m._id);
+
+    // 🔹 1. TOTAL ADDED
+    // const added = await PettyCashTransaction.aggregate([
+    //   {
+    //     $match: {
+    //       manager: {$in: managerIds},
+    //     },
+    //   },
+    //   {
+    //     $group: {
+    //       _id: "$manager",
+    //       managerName: {$first: "$name"},
+    //       inHand: {$sum: "$inHandAmount"},
+    //       inAccount: {$sum: "$inAccountAmount"},
+    //       createdAt: {$min: "$createdAt"},
+    //       updatedAt: {$max: "$updatedAt"},
+    //     },
+    //   },
+    // ]);
+    const added = await PettyCashTransaction.aggregate([
+      {
+        $match: {
+          manager: {$in: managerIds},
+        },
+      },
+      {
+        $group: {
+          _id: "$manager",
+
+          managerName: {$first: "$managerName"},
+
+          inHand: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {
+                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
+                    },
+                    then: "$inHandAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_IN"],
+                    },
+                    then: "$inHandAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_OUT"],
+                    },
+                    then: {
+                      $multiply: ["$inHandAmount", -1],
+                    },
+                  },
+                ],
+                default: 0,
+              },
+            },
+          },
+
+          inAccount: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {
+                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
+                    },
+                    then: "$inAccountAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_IN"],
+                    },
+                    then: "$inAccountAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_OUT"],
+                    },
+                    then: {
+                      $multiply: ["$inAccountAmount", -1],
+                    },
+                  },
+                ],
+                default: 0,
+              },
+            },
+          },
+
+          createdAt: {$min: "$createdAt"},
+          updatedAt: {$max: "$updatedAt"},
+        },
+      },
+    ]);
+    console.log("herere");
+    console.log(added);
+    // 🔹 2. FETCH USAGE FROM ACCOUNTS SERVICE
+    let usageData = [];
+
+    try {
+      usageData = await sendRPCRequest(
+        ACCOUNTS_PATTERN.EXPENSE.GET_PETTY_CASH_USAGE,
+        {
+          managerIds, // 🔥 send all managers instead of single
+        },
+      );
+    } catch (err) {
+      console.error("Failed to fetch usage:", err);
+      usageData = [];
+    }
+
+    // 🔹 Maps
+    const addedMap = {};
+    added.forEach((a) => {
+      addedMap[a._id.toString()] = a;
+    });
+
+    const usageMap = {};
+    usageData.forEach((u) => {
+      usageMap[u.manager] = {
+        inHand: u.inHand || 0,
+        inAccount: u.inAccount || 0,
+      };
+    });
+
+    // 🔹 Final response (🔥 includes ALL managers)
+    const result = managers.map((manager) => {
+      const id = manager._id.toString();
+
+      const addedData = addedMap[id] || {
+        inHand: 0,
+        inAccount: 0,
+        createdAt: manager.createdAt,
+        updatedAt: manager.updatedAt,
+      };
+
+      const usage = usageMap[id] || {
+        inHand: 0,
+        inAccount: 0,
+      };
+
+      return {
+        _id: manager._id,
+        manager: manager._id,
+        managerName: manager.name,
+
+        inHandAmount: addedData.inHand - usage.inHand,
+        inAccountAmount: addedData.inAccount - usage.inAccount,
+
+        createdAt: addedData.createdAt,
+        updatedAt: addedData.updatedAt,
+        __v: 0,
+      };
+    });
+    console.log(result);
     return {
       success: true,
       status: 200,
-      data: pettyCashRecords,
+      data: result,
     };
   } catch (error) {
     console.error("Petty cash fetch error:", error);
+
     return {
       success: false,
       status: 500,
@@ -199,9 +461,64 @@ export const getPettyCash = async (data = {}) => {
   }
 };
 
+// export const getPettyCashByManager = async (data) => {
+//   try {
+//     const {managerId} = data;
+
+//     if (!managerId) {
+//       return {
+//         success: false,
+//         status: 400,
+//         message: "Manager ID is required",
+//         data: null,
+//       };
+//     }
+
+//     const pettyCash = await PettyCash.findOne({manager: managerId}).lean();
+
+//     if (!pettyCash) {
+//       return {
+//         success: true,
+//         status: 200,
+//         message: "No petty cash found for this manager",
+//         data: {
+//           inHandAmount: 0,
+//           inAccountAmount: 0,
+//           total: 0,
+//           manager: managerId,
+//         },
+//       };
+//     }
+
+//     const {inHandAmount = 0, inAccountAmount = 0, manager} = pettyCash;
+//     const total = inHandAmount + inAccountAmount;
+
+//     return {
+//       success: true,
+//       status: 200,
+//       message: "Petty cash fetched successfully",
+//       data: {
+//         inHandAmount,
+//         inAccountAmount,
+//         total,
+//         manager,
+//       },
+//     };
+//   } catch (error) {
+//     console.error("Petty cash service error:", error);
+//     return {
+//       success: false,
+//       status: 500,
+//       message: "Failed to fetch petty cash",
+//       error: error.message,
+//       data: null,
+//     };
+//   }
+// };
+
 export const getPettyCashByManager = async (data) => {
   try {
-    const { managerId } = data;
+    const {managerId} = data;
 
     if (!managerId) {
       return {
@@ -212,23 +529,53 @@ export const getPettyCashByManager = async (data) => {
       };
     }
 
-    const pettyCash = await PettyCash.findOne({ manager: managerId }).lean();
+    const managerObjectId = new mongoose.Types.ObjectId(managerId);
 
-    if (!pettyCash) {
-      return {
-        success: true,
-        status: 200,
-        message: "No petty cash found for this manager",
-        data: {
-          inHandAmount: 0,
-          inAccountAmount: 0,
-          total: 0,
-          manager: managerId,
+    // 🔹 1. TOTAL ADDED (transactions)
+    const added = await PettyCashTransaction.aggregate([
+      {
+        $match: {manager: managerObjectId},
+      },
+      {
+        $group: {
+          _id: "$manager",
+          inHand: {$sum: "$inHandAmount"},
+          inAccount: {$sum: "$inAccountAmount"},
         },
-      };
+      },
+    ]);
+
+    const addedData = added[0] || {
+      inHand: 0,
+      inAccount: 0,
+    };
+
+    // 🔹 2. FETCH USAGE FROM ACCOUNTS SERVICE
+    let usage = {
+      inHand: 0,
+      inAccount: 0,
+    };
+
+    try {
+      const usageData = await sendRPCRequest(
+        ACCOUNTS_PATTERN.EXPENSE.GET_PETTY_CASH_USAGE,
+        {managerId},
+      );
+
+      if (usageData && usageData.length > 0) {
+        usage = {
+          inHand: usageData[0].inHand || 0,
+          inAccount: usageData[0].inAccount || 0,
+        };
+      }
+    } catch (err) {
+      console.error("Failed to fetch usage:", err);
+      // fallback → assume no usage
     }
 
-    const { inHandAmount = 0, inAccountAmount = 0, manager } = pettyCash;
+    // 🔹 3. FINAL BALANCE
+    const inHandAmount = addedData.inHand - usage.inHand;
+    const inAccountAmount = addedData.inAccount - usage.inAccount;
     const total = inHandAmount + inAccountAmount;
 
     return {
@@ -239,11 +586,12 @@ export const getPettyCashByManager = async (data) => {
         inHandAmount,
         inAccountAmount,
         total,
-        manager,
+        manager: managerId,
       },
     };
   } catch (error) {
     console.error("Petty cash service error:", error);
+
     return {
       success: false,
       status: 500,
@@ -256,7 +604,7 @@ export const getPettyCashByManager = async (data) => {
 
 export const getPettyCashByIdService = async (data) => {
   try {
-    const { pettyCashId } = data;
+    const {pettyCashId} = data;
     const pettyCash = await PettyCash.findById(pettyCashId).select(
       "managerName inHandAmount inAccountAmount",
     );
@@ -281,12 +629,9 @@ export const getPettyCashByIdService = async (data) => {
   }
 };
 
-
-
-
 export const getPettyCashTransactionsByManager = async (data) => {
   try {
-    const { managerId } = data;
+    const {managerId} = data;
 
     if (!managerId) {
       return {
@@ -309,8 +654,8 @@ export const getPettyCashTransactionsByManager = async (data) => {
     }
 
     // Get petty cash record for this manager
-    const pettyCash = await PettyCash.findOne({ manager: managerId });
-    
+    const pettyCash = await PettyCash.findOne({manager: managerId});
+
     if (!pettyCash) {
       return {
         success: true,
@@ -321,12 +666,12 @@ export const getPettyCashTransactionsByManager = async (data) => {
     }
 
     // Fetch all transactions for this manager, sorted by date (newest first)
-    const transactions = await PettyCashTransaction.find({ manager: managerId })
-      .sort({ date: -1, createdAt: -1 })
+    const transactions = await PettyCashTransaction.find({manager: managerId})
+      .sort({date: -1, createdAt: -1})
       .lean();
 
     // Format the response
-    const formattedTransactions = transactions.map(transaction => ({
+    const formattedTransactions = transactions.map((transaction) => ({
       id: transaction._id,
       pettyCashId: transaction.pettyCash,
       managerId: transaction.manager,
@@ -335,6 +680,7 @@ export const getPettyCashTransactionsByManager = async (data) => {
       inAccountAmount: transaction.inAccountAmount,
       balanceAfter: transaction.balanceAfter,
       paymentMode: transaction.paymentMode,
+      type: transaction.type,
       date: transaction.date,
       transactionId: transaction.transactionId,
       notes: transaction.notes,
@@ -343,9 +689,116 @@ export const getPettyCashTransactionsByManager = async (data) => {
       createdBy: transaction.createdBy,
       createdByName: transaction.createdbyName, // Note: field name mismatch - createdbyName in schema
       createdAt: transaction.createdAt,
-      updatedAt: transaction.updatedAt
+      updatedAt: transaction.updatedAt,
     }));
 
+    const managerObjectId = new mongoose.Types.ObjectId(managerId);
+
+    const added = await PettyCashTransaction.aggregate([
+      {
+        $match: {
+          manager: managerObjectId,
+        },
+      },
+      {
+        $group: {
+          _id: "$manager",
+
+          inHand: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {
+                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
+                    },
+                    then: "$inHandAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_IN"],
+                    },
+                    then: "$inHandAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_OUT"],
+                    },
+                    then: {
+                      $multiply: ["$inHandAmount", -1],
+                    },
+                  },
+                ],
+                default: 0,
+              },
+            },
+          },
+
+          inAccount: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {
+                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
+                    },
+                    then: "$inAccountAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_IN"],
+                    },
+                    then: "$inAccountAmount",
+                  },
+                  {
+                    case: {
+                      $eq: ["$type", "TRANSFER_OUT"],
+                    },
+                    then: {
+                      $multiply: ["$inAccountAmount", -1],
+                    },
+                  },
+                ],
+                default: 0,
+              },
+            },
+          },
+        },
+      },
+    ]);
+
+    console.log(added);
+
+    const addedData = added[0] || {
+      inHand: 0,
+      inAccount: 0,
+    };
+    let usage = {
+      inHand: 0,
+      inAccount: 0,
+    };
+
+    try {
+      const usageData = await sendRPCRequest(
+        ACCOUNTS_PATTERN.EXPENSE.GET_PETTY_CASH_USAGE,
+        {managerId},
+      );
+
+      if (usageData && usageData.length > 0) {
+        usage = {
+          inHand: usageData[0].inHand || 0,
+          inAccount: usageData[0].inAccount || 0,
+        };
+      }
+    } catch (err) {
+      console.error("Failed to fetch usage:", err);
+      // fallback → assume no usage
+    }
+
+    const inHandAmount = addedData.inHand - usage.inHand;
+    const inAccountAmount = addedData.inAccount - usage.inAccount;
+    const total = inHandAmount + inAccountAmount;
+    console.log(inAccountAmount);
     return {
       success: true,
       status: 200,
@@ -355,12 +808,12 @@ export const getPettyCashTransactionsByManager = async (data) => {
         managerName: manager.name || transactions[0]?.managerName,
         pettyCashId: pettyCash._id,
         currentBalance: {
-          inHandAmount: pettyCash.inHandAmount,
-          inAccountAmount: pettyCash.inAccountAmount,
-          total: pettyCash.inHandAmount + pettyCash.inAccountAmount
+          inHandAmount: inHandAmount,
+          inAccountAmount: inAccountAmount,
+          total: total,
         },
         transactions: formattedTransactions,
-        count: transactions.length
+        count: transactions.length,
       },
     };
   } catch (error) {
@@ -372,5 +825,174 @@ export const getPettyCashTransactionsByManager = async (data) => {
       error: error.message,
       data: null,
     };
+  }
+};
+
+export const transferPettyCashBetweenManagers = async (data) => {
+  const session = await mongoose.startSession();
+
+  try {
+    const {
+      fromManagerId,
+      toManagerId,
+      inHandAmount = 0,
+      inAccountAmount = 0,
+      paymentMode,
+      transactionId,
+      date,
+      notes,
+      createdBy,
+    } = data;
+
+    // -----------------------
+    // Validations
+    // -----------------------
+    const isInHandTransfer = inHandAmount > 0 && inAccountAmount === 0;
+    const isInAccountTransfer = inAccountAmount > 0 && inHandAmount === 0;
+
+    if (!fromManagerId || !toManagerId) {
+      return {
+        success: false,
+        status: 400,
+        message: "Both managers are required.",
+      };
+    }
+
+    if (fromManagerId === toManagerId) {
+      return {
+        success: false,
+        status: 400,
+        message: "Cannot transfer to the same manager.",
+      };
+    }
+
+    if (inHandAmount < 0 || inAccountAmount < 0) {
+      return {
+        success: false,
+        status: 400,
+        message: "Invalid transfer amount.",
+      };
+    }
+
+    if (inHandAmount === 0 && inAccountAmount === 0) {
+      return {
+        success: false,
+        status: 400,
+        message: "Transfer amount is required.",
+      };
+    }
+
+    const [fromManager, toManager] = await Promise.all([
+      Manager.findById(fromManagerId),
+      Manager.findById(toManagerId),
+    ]);
+
+    if (!fromManager || !toManager) {
+      return {
+        success: false,
+        status: 404,
+        message: "Manager not found.",
+      };
+    }
+
+    const [fromPettyCash, toPettyCash] = await Promise.all([
+      PettyCash.findOne({manager: fromManagerId}),
+      PettyCash.findOne({manager: toManagerId}),
+    ]);
+
+    if (!fromPettyCash || !toPettyCash) {
+      return {
+        success: false,
+        status: 404,
+        message: "Petty cash account not found.",
+      };
+    }
+
+    // -----------------------
+    // Transaction
+    // -----------------------
+
+    session.startTransaction();
+
+    const finalPaymentMode = isInHandTransfer ? "cash" : paymentMode;
+
+    // Sender (TRANSFER_OUT)
+
+    await PettyCashTransaction.create(
+      [
+        {
+          pettyCash: fromPettyCash._id,
+          manager: fromManager._id,
+          managerName: fromManager.name,
+
+          type: "TRANSFER_OUT",
+
+          inHandAmount,
+          inAccountAmount,
+
+          paymentMode: finalPaymentMode,
+          date,
+
+          notes,
+
+          transactionId,
+
+          referenceId: fromPettyCash._id,
+          referenceType: "ManagerTransfer",
+
+          createdBy,
+        },
+      ],
+      {session},
+    );
+
+    // Receiver (TRANSFER_IN)
+
+    await PettyCashTransaction.create(
+      [
+        {
+          pettyCash: toPettyCash._id,
+          manager: toManager._id,
+          managerName: toManager.name,
+
+          type: "TRANSFER_IN",
+
+          inHandAmount,
+          inAccountAmount,
+
+          paymentMode: finalPaymentMode,
+          date,
+
+          notes,
+
+          transactionId,
+
+          referenceId: fromPettyCash._id,
+          referenceType: "ManagerTransfer",
+
+          createdBy,
+        },
+      ],
+      {session},
+    );
+
+    await session.commitTransaction();
+
+    return {
+      success: true,
+      status: 200,
+      message: "Amount transferred successfully.",
+    };
+  } catch (err) {
+    console.log(err);
+    await session.abortTransaction();
+
+    return {
+      success: false,
+      status: 500,
+      message: err.message,
+    };
+  } finally {
+    session.endSession();
   }
 };

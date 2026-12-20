@@ -6,6 +6,9 @@ export const PROPERTY_PATTERN = {
     GET_PROPERTY_BY_ID: "get_property_by_id",
     GET_ALL_HEAVENS_PROPERTIES: "get_all_heavens_property",
     GET_CLIENT_PROPERTIES: "get_client_properties",
+    UPDATE_LEASE_BALANCE: "update_lease_balance",
+    ACCRUE_MONTHLY_LEASE_BALANCE: "accrue_monthly_lease_balance",
+    PAY_RENT: "pay_rent",
   },
   ROOM: {
     CREATE_ROOM: "create_room",
@@ -18,6 +21,15 @@ export const PROPERTY_PATTERN = {
     CONFIRM_ASSIGNMENT: "confirm_assignment",
     REMOVE_ASSIGNMENT: "remove_assignment",
     GET_ROOMS_BY_FLOOR_ID: "get_rooms_by_floor_id",
+    GET_ROOM_BY_ID: "get_room_by_id",
+    GET_AVAILABLE_ROOMS_FOR_CHANGE: "get_available_rooms_for_change",
+  },
+  TEMPORARY_ROOM: {
+    CREATE: "create_temporary_room",
+    UPDATE: "update_temporary_room",
+    DELETE: "delete_temporary_room",
+    GET_ALL: "get_all_temporary_rooms",
+    GET_BY_ID: "get_temporary_room_by_id",
   },
   STAFF: {
     GET_ALL_STAFF: "get_all_staff",

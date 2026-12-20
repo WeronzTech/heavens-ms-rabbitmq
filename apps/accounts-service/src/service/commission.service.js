@@ -7,13 +7,75 @@ import { USER_PATTERN } from "../../../../libs/patterns/user/user.pattern.js";
 import { createAccountLog } from "./accountsLog.service.js";
 import { createJournalEntry } from "./accounting.service.js";
 import { ACCOUNT_SYSTEM_NAMES } from "../config/accountMapping.config.js";
+import { checkDuplicateTransactionId } from "../utils/transactionValidator.js";
 
 export const addCommission = async (data) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  let session = null;
   try {
     console.log(data);
-    const { amount, userIds } = data;
+    let { amount, userIds, paymentType, pettyCashType, handledBy, managerName } = data;
+
+    amount = Number(amount);
+
+    if (data.transactionId) {
+      const duplicateCheck = await checkDuplicateTransactionId(
+        data.transactionId
+      );
+      if (duplicateCheck.isDuplicate) {
+        return {
+          success: false,
+          status: 400,
+          message: duplicateCheck.message,
+        };
+      }
+    }
+
+    // ✅ Additional validation for petty cash type
+    if (paymentType === "Petty Cash" && !pettyCashType) {
+      return {
+        success: false,
+        status: 400,
+        message: "Petty cash type (inHand/inAccount) is required",
+      };
+    }
+
+    // ✅ Handle Petty Cash validation & balance check
+    if (paymentType === "Petty Cash") {
+      const pettyCashResponse = await sendRPCRequest(
+        CLIENT_PATTERN.PETTYCASH.GET_PETTYCASH_BY_MANAGER,
+        { managerId: handledBy },
+      );
+      if (!pettyCashResponse?.success || !pettyCashResponse.data) {
+        return {
+          success: false,
+          status: 400,
+          message: "No petty cash found for this manager",
+        };
+      }
+
+      const pettyCash = pettyCashResponse.data;
+      if (pettyCash?.managerName) {
+        managerName = pettyCash.managerName;
+      }
+
+      if (pettyCashType === "inHand" && pettyCash.inHandAmount < amount) {
+        return {
+          success: false,
+          status: 400,
+          message:
+            "In-hand petty cash balance too low to process this transaction",
+        };
+      }
+
+      if (pettyCashType === "inAccount" && pettyCash.inAccountAmount < amount) {
+        return {
+          success: false,
+          status: 400,
+          message:
+            "In-account petty cash balance too low to process this transaction",
+        };
+      }
+    }
 
     if (Array.isArray(userIds) && userIds.length > 0) {
       const amountPerUser = amount / userIds.length;
@@ -31,6 +93,18 @@ export const addCommission = async (data) => {
       console.warn("No userIds provided, skipping user update.");
     }
 
+    // Prepare clean data for Commission creation
+    if (paymentType === "Petty Cash") {
+      data.pettyCashType = pettyCashType;
+      data.handledBy = handledBy;
+    } else {
+      delete data.pettyCashType;
+      delete data.handledBy;
+    }
+
+    session = await mongoose.startSession();
+    session.startTransaction();
+
     const newCommission = (await Commission.create([data], { session }))[0];
     await createAccountLog({
       logType: "Commission",
@@ -43,9 +117,11 @@ export const addCommission = async (data) => {
     });
 
     const paymentAccount =
-      data.paymentType === "Cash"
-        ? ACCOUNT_SYSTEM_NAMES.ASSET_CORE_CASH
-        : ACCOUNT_SYSTEM_NAMES.ASSET_CORE_BANK;
+      paymentType === "Petty Cash"
+        ? ACCOUNT_SYSTEM_NAMES.ASSET_PETTY_CASH
+        : paymentType === "Cash"
+          ? ACCOUNT_SYSTEM_NAMES.ASSET_CORE_CASH
+          : ACCOUNT_SYSTEM_NAMES.ASSET_CORE_BANK;
 
     await createJournalEntry(
       {
@@ -54,10 +130,10 @@ export const addCommission = async (data) => {
         propertyId: newCommission.property[0], // Assuming at least one property
         transactions: [
           {
-            accountName: ACCOUNT_SYSTEM_NAMES.EXPENSE_COMMISSION,
+            systemName: ACCOUNT_SYSTEM_NAMES.EXPENSE_COMMISSION,
             debit: newCommission.amount,
           },
-          { accountName: paymentAccount, credit: newCommission.amount },
+          { systemName: paymentAccount, credit: newCommission.amount },
         ],
         referenceId: newCommission._id,
         referenceType: "Commission",
@@ -65,6 +141,27 @@ export const addCommission = async (data) => {
       { session }
     ); // ✅ Pass session
     // ----- NEWLY ADDED END -----
+
+    // ✅ Deduct Petty Cash balance
+    if (paymentType === "Petty Cash") {
+      if (pettyCashType === "inHand") {
+        await sendRPCRequest(CLIENT_PATTERN.PETTYCASH.ADD_PETTYCASH, {
+          manager: handledBy,
+          managerName,
+          pettyCashType,
+          inHandAmount: -amount,
+        });
+      }
+
+      if (pettyCashType === "inAccount") {
+        await sendRPCRequest(CLIENT_PATTERN.PETTYCASH.ADD_PETTYCASH, {
+          manager: handledBy,
+          managerName,
+          pettyCashType,
+          inAccountAmount: -amount,
+        });
+      }
+    }
 
     // ✅ MODIFIED: Commit transaction
     await session.commitTransaction();
@@ -76,7 +173,9 @@ export const addCommission = async (data) => {
       data: newCommission,
     };
   } catch (error) {
-    await session.abortTransaction();
+    if (session && session.inTransaction()) {
+      await session.abortTransaction();
+    }
     console.error("Add Commission Service Error:", error);
     return {
       success: false,
@@ -84,6 +183,10 @@ export const addCommission = async (data) => {
       message: "Internal Server Error",
       error: error.message,
     };
+  } finally {
+    if (session) {
+      session.endSession();
+    }
   }
 };
 
@@ -308,6 +411,23 @@ export const getCommissionById = async (data) => {
 export const editCommission = async (data) => {
   try {
     const { commissionId, ...updateData } = data;
+
+    if (updateData.transactionId) {
+      const duplicateCheck = await checkDuplicateTransactionId(
+        updateData.transactionId,
+        {
+          excludeModelName: "Commission",
+          excludeId: commissionId,
+        }
+      );
+      if (duplicateCheck.isDuplicate) {
+        return {
+          success: false,
+          status: 400,
+          message: duplicateCheck.message,
+        };
+      }
+    }
 
     if (updateData.userIds && updateData.userIds.length > 0) {
       const existingCommission = await Commission.findOne({

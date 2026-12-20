@@ -4,9 +4,13 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const redisClient = createClient({
-  url: `redis://${process.env.REDIS_HOST || "localhost"}:${
-    process.env.REDIS_PORT || 6379
-  }`,
+  socket: {
+    host: process.env.REDIS_HOST || "localhost",
+    port: Number(process.env.REDIS_PORT) || 6379,
+  },
+  ...(process.env.REDIS_PASSWORD
+    ? { password: process.env.REDIS_PASSWORD }
+    : {}),
 });
 
 redisClient.on("error", (err) => console.log("Redis Client Error", err));

@@ -7,11 +7,13 @@ import {
   extendUserDays,
   getAllPendingDeposits,
   getAllPendingPayments,
+  downloadPendingPaymentsCsv,
   getCheckOutedUsersByRentType,
   getHeavensUserById,
   getPendingStatusRequests,
   getTodayCheckouts,
   getUnapprovedUsers,
+  getUserByContact,
   getUserIds,
   getUsersByAgencyController,
   getUsersByRentType,
@@ -22,11 +24,21 @@ import {
   registerUserFromPanel,
   rejectUser,
   rejoinUser,
+  resendVerificationEmail,
   respondToStatusRequest,
   updateProfileCompletion,
+  updateRentAndDates,
   vacateUser,
   verifyEmail,
 } from "../../controllers/user/user.controller.js";
+import {
+  createRoomChangeRequest,
+  getPendingRoomChangeRequests,
+  respondToRoomChangeRequest,
+  getAvailableRoomsForMobile,
+  getUserRoomChangeRequests,
+  checkPendingRoomChangeRequest,
+} from "../../controllers/user/roomChangeRequest.controller.js";
 import { upload } from "../../../../../libs/common/imageOperation.js";
 import { isAuthenticated } from "../../middleware/isAuthenticated.js";
 import { hasPermission } from "../../middleware/hasPermission.js";
@@ -52,6 +64,7 @@ userRoutes.get(
 userRoutes.post("/register", registerUser);
 userRoutes.post("/registerFromPanel", registerUserFromPanel);
 userRoutes.get("/email/verify", verifyEmail);
+userRoutes.post("/:id/resend-verification-email", resendVerificationEmail);
 
 userRoutes.use(isAuthenticated);
 
@@ -117,6 +130,7 @@ userRoutes.get(
   getUsersByRentType,
 );
 userRoutes.get("/pending-payments", getAllPendingPayments);
+userRoutes.get("/pending-payments/download-csv", downloadPendingPaymentsCsv);
 userRoutes.get("/pending-deposits", getAllPendingDeposits);
 userRoutes.get(
   "/offBoarding",
@@ -133,6 +147,19 @@ userRoutes.post(
   "/allocateUsersToAgent",
   hasPermission(PERMISSIONS.USER_VIEW),
   allocateUsersToAgent,
+);
+
+userRoutes.put(
+  "/update-rent-dates",
+  hasPermission(PERMISSIONS.USER_MANAGE),
+  updateRentAndDates,
+);
+
+userRoutes.get(
+  "/getByContact",
+  hasPermission(PERMISSIONS.USER_VIEW),
+  isAuthenticated,
+  getUserByContact,
 );
 
 userRoutes
@@ -170,6 +197,38 @@ userRoutes.put(
   "/:id/block-status",
   hasPermission(PERMISSIONS.USER_MANAGE),
   handleBlockStatus,
+);
+
+// Room Change Requests
+userRoutes.post(
+  "/room-change-requests",
+  hasPermission(PERMISSIONS.USER_MANAGE),
+  createRoomChangeRequest,
+);
+userRoutes.get(
+  "/room-change-requests/pending",
+  hasPermission(PERMISSIONS.USER_VIEW),
+  getPendingRoomChangeRequests,
+);
+userRoutes.put(
+  "/:id/room-change-requests/:requestId/respond",
+  hasPermission(PERMISSIONS.USER_MANAGE),
+  respondToRoomChangeRequest,
+);
+userRoutes.get(
+  "/room-change-requests/available-rooms",
+  hasPermission(PERMISSIONS.USER_VIEW),
+  getAvailableRoomsForMobile,
+);
+userRoutes.get(
+  "/room-change-requests/check-pending",
+  hasPermission(PERMISSIONS.USER_VIEW),
+  checkPendingRoomChangeRequest,
+);
+userRoutes.get(
+  "/:id/room-change-requests",
+  hasPermission(PERMISSIONS.USER_VIEW),
+  getUserRoomChangeRequests,
 );
 
 export default userRoutes;

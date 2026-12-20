@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { Parser } from "json2csv";
 import User from "../models/user.model.js";
 import {
   checkExistingUsers,
@@ -116,57 +117,66 @@ export const getUserByEmail = async (email) => {
     };
   }
 };
-
-export const vacateUserById = async (userId) => {
+export const vacateUserById = async (userId, roleName) => {
   const session = await mongoose.startSession();
+
   try {
     session.startTransaction();
 
     const user = await User.findById(userId).session(session);
+
     if (!user) {
-      throw { status: 404, message: "Resident not found" };
-    }
-
-    if (user.paymentStatus === "pending") {
       throw {
-        status: 400,
-        message: "Clear payment before vacating!",
+        status: 404,
+        message: "Resident not found",
       };
     }
 
-    if (
-      user.rentType === "monthly" &&
-      user.stayDetails.depositStatus === "pending"
-    ) {
-      throw {
-        status: 400,
-        message: "Clear deposit payment before vacating!",
-      };
+    const isAdmin = roleName === "Admin";
+
+    // Skip payment validation for Admin
+    if (!isAdmin) {
+      if (user.paymentStatus === "pending") {
+        throw {
+          status: 400,
+          message: "Clear payment before vacating!",
+        };
+      }
+
+      if (
+        user.rentType === "monthly" &&
+        user.stayDetails.depositStatus === "pending"
+      ) {
+        throw {
+          status: 400,
+          message: "Clear deposit payment before vacating!",
+        };
+      }
     }
 
     const currentRoomId = user.stayDetails?.roomId;
     const currentPropertyId = user.propertyId;
 
     if (currentRoomId) {
-      await removeFromRoom({ userId: user._id, roomId: currentRoomId });
+      await removeFromRoom({
+        userId: user._id,
+        roomId: currentRoomId,
+        session,
+      });
     }
-
     user.isVacated = true;
     user.vacatedAt = new Date();
-    user.currentStatus = "checked_out";
     user.stayDetails.roomId = null;
-    user.isLoginEnabled = false;
     await user.save({ session });
 
-    // console.log(user);
-
     await session.commitTransaction();
+
     return {
       userId: user._id,
       name: user.name,
       propertyName: user.stayDetails?.propertyName || null,
       propertyId: user.stayDetails?.propertyId || null,
-      kitchenName: user.messDetails.kitchenName || null,
+      kitchenName: user.messDetails?.kitchenName || null,
       kitchenId: user.messDetails?.kitchenId || null,
       vacatedAt: user.vacatedAt,
       previousRoom: currentRoomId
@@ -195,11 +205,14 @@ export const registerUser = async (data) => {
       stayDetails,
       messDetails,
       isHeavens,
+      isHostel,
       isApproved,
       personalDetails,
       referredByCode,
       agent,
+      clientId,
     } = data;
+    // console.log(data);
     let rentType;
     if (userType === "student" || userType === "worker") {
       rentType = "monthly";
@@ -240,6 +253,35 @@ export const registerUser = async (data) => {
     if (existingUserChecks.error) {
       return { statusCode: 400, body: existingUserChecks };
     }
+    const joinDate = new Date(stayDetails.joinDate);
+
+    // // Get next year
+    // const nextYear = joinDate.getFullYear() + 1;
+
+    // // Get previous month (0-based handling)
+    // let month = joinDate.getMonth(); // Feb = 1
+
+    // // Previous month
+    // let prevMonth = month - 1;
+    // let year = nextYear;
+
+    // if (prevMonth < 0) {
+    //   prevMonth = 11; // December
+    //   year = nextYear - 1;
+    // }
+
+    // // Format YYYY-MM
+    // const clearedTillMonth = `${year}-${String(prevMonth + 1).padStart(2, "0")}`;
+
+    const previousMonth = new Date(
+      joinDate.getFullYear(),
+      joinDate.getMonth() - 1,
+      1,
+    );
+
+    const clearedTillMonth = `${previousMonth.getFullYear()}-${String(
+      previousMonth.getMonth() + 1,
+    ).padStart(2, "0")}`;
 
     // 4. Resident ID + hash password
     const [residentId, hashedPassword] = await Promise.all([
@@ -248,6 +290,11 @@ export const registerUser = async (data) => {
     ]);
 
     const isColiving = stayDetails?.sharingType === "Coliving";
+
+    // let verificationToken = null;
+    // if (email) {
+    //   verificationToken = crypto.randomBytes(32).toString("hex");
+    // }
 
     // 5. Build base user
     const userData = {
@@ -261,10 +308,16 @@ export const registerUser = async (data) => {
       isVerified: false,
       isApproved: isApproved || false,
       isHeavens: isHeavens || false,
+      isHostel,
       isColiving,
       personalDetails,
       referralInfo: { referredByCode: referredByCode || null },
       agent,
+      clientId,
+      // ...(verificationToken && {
+      //   emailVerificationToken: verificationToken,
+      //   emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      // }),
     };
 
     // 6. Type-specific logic
@@ -291,7 +344,10 @@ export const registerUser = async (data) => {
         pendingRent: stayDetails.monthlyRent,
         accountBalance: 0,
         nextDueDate: new Date(stayDetails.joinDate) || new Date(),
-        paymentDueSince: new Date(stayDetails.joinDate) || new Date(),
+        // nextDueDate: new Date(
+        //   Date.UTC(joinDate.getUTCFullYear(), joinDate.getUTCMonth(), 1),
+        // ),
+        clearedTillMonth,
       };
     } else if (rentType === "daily") {
       userData.stayDetails = {
@@ -313,6 +369,15 @@ export const registerUser = async (data) => {
     // 7. Save user
     const newUser = new User(userData);
     await newUser.save();
+    // if (email && verificationToken) {
+    //   setImmediate(async () => {
+    //     try {
+    //       await emailService.sendApprovalEmail(newUser, verificationToken);
+    //     } catch (err) {
+    //       console.error("Registration verification email send error:", err);
+    //     }
+    //   });
+    // }
     if (userType === "messOnly") {
       await assignRoomToUser({
         userId: newUser._id,
@@ -390,7 +455,6 @@ export const registerUser = async (data) => {
 
 export const getUnapprovedUsers = async (data) => {
   try {
-    console.log(data?.propertyId);
     const propertyId = data?.propertyId;
     // Base filter for all users
     const filter = {
@@ -526,11 +590,11 @@ export const approveUser = async (data) => {
     kitchenName,
     busFee,
     updatedBy,
+    firstMonthRent,
   } = data;
-  console.log(data);
+
   try {
     const user = await User.findById(id).lean();
-    // console.log(user);
 
     if (!user) {
       return {
@@ -662,11 +726,12 @@ export const approveUser = async (data) => {
         };
 
         updates.financialDetails = {
+          ...user.financialDetails,
           monthlyRent: monthlyRent || user.stayDetails?.monthlyRent,
           pendingRent: monthlyRent || user.stayDetails?.monthlyRent,
           accountBalance: 0,
-          nextDueDate: joinDate || user.stayDetails?.joinDate,
-          paymentDueSince: joinDate || user.stayDetails?.joinDate,
+          nextDueDate: joinDate ? new Date(joinDate) : new Date(),
+          paymentDueSince: user.financialDetails?.nextDueDate,
         };
       } else if (user.rentType === "daily") {
         updates.stayDetails = {
@@ -687,13 +752,6 @@ export const approveUser = async (data) => {
             new Date(),
           noOfDays: stayDetails.noOfDays || user.stayDetails?.noOfDays,
         };
-
-        // const days =
-        //   Math.ceil(
-        //     (new Date(updates.stayDetails.checkOutDate) -
-        //       new Date(updates.stayDetails.checkInDate)) /
-        //       (1000 * 60 * 60 * 24)
-        //   ) + 1;
 
         updates.financialDetails = {
           totalAmount:
@@ -720,6 +778,33 @@ export const approveUser = async (data) => {
       { new: true, lean: true },
     );
 
+    // Wave off the remaining first month's rent after approval
+    if (
+      updatedUser.rentType === "monthly" &&
+      Number(firstMonthRent) > 0 &&
+      Number(firstMonthRent) < Number(updatedUser.financialDetails.monthlyRent)
+    ) {
+      const waveOffAmount =
+        Number(updatedUser.financialDetails.monthlyRent) -
+        Number(firstMonthRent);
+      const waveOffResponse = await sendRPCRequest(
+        ACCOUNTS_PATTERN.FEE_PAYMENTS.ADD_WAVEOFF_ONLY_PAYMENT,
+        {
+          userId: updatedUser._id,
+          waveOffAmount,
+          waveOffReason: "First month rent difference",
+          paymentDate: updatedUser.stayDetails.joinDate,
+          remarks: "Auto wave-off during user approval.",
+        },
+      );
+
+      if (!waveOffResponse.success) {
+        throw new Error(
+          waveOffResponse.message ||
+            "Failed to record first month rent wave-off.",
+        );
+      }
+    }
     try {
       await UserLog.create({
         userId: updatedUser._id,
@@ -914,6 +999,91 @@ export const verifyEmail = async (data) => {
   }
 };
 
+export const resendVerificationEmail = async (data) => {
+  try {
+    const { id } = data;
+
+    if (!id) {
+      return {
+        status: 400,
+        body: { success: false, message: "User ID is required" },
+      };
+    }
+
+    const user = await User.findById(id);
+
+    if (!user) {
+      return {
+        status: 404,
+        body: { success: false, message: "User not found" },
+      };
+    }
+
+    if (!user.email) {
+      return {
+        status: 400,
+        body: {
+          success: false,
+          message: "User does not have an email address",
+        },
+      };
+    }
+
+    if (user.isVerified) {
+      return {
+        status: 400,
+        body: { success: false, message: "User email is already verified" },
+      };
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString("hex");
+    user.emailVerificationToken = verificationToken;
+    user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    await user.save();
+
+    setImmediate(async () => {
+      try {
+        await emailService.sendApprovalEmail(user, verificationToken);
+      } catch (err) {
+        console.error("Resend verification email send error:", err);
+      }
+    });
+
+    try {
+      await UserLog.create({
+        userId: user._id,
+        action: "update",
+        changedByName: "system",
+        message: `Resent email verification link to ${user.email}`,
+        propertyId: user.stayDetails?.propertyId || null,
+        kitchenId:
+          user.stayDetails?.kitchenId || user.messDetails?.kitchenId || null,
+        timestamp: new Date(),
+      });
+    } catch (logError) {
+      console.error("Failed to log resend verification email:", logError);
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        message: "Verification email sent successfully",
+      },
+    };
+  } catch (error) {
+    console.error("resendVerificationEmail error:", error);
+    return {
+      status: 500,
+      body: {
+        success: false,
+        message: "Internal server error while resending verification email",
+      },
+    };
+  }
+};
+
 export const updateProfileCompletion = async (data) => {
   const { id, updateData, files } = data;
 
@@ -1047,9 +1217,7 @@ export const updateProfileCompletion = async (data) => {
 
 export const adminUpdateUser = async (data) => {
   const { id, files, flat } = data;
-  console.log(data);
   const updateData = await rebuildNestedFields(flat);
-  console.log(updateData);
 
   try {
     const user = await User.findById(id);
@@ -1345,6 +1513,8 @@ export const getHeavensUserById = async (data) => {
 
 export const getUsersByRentType = async (data) => {
   try {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
     const {
       // allowedPropertyIds,
       rentType,
@@ -1453,8 +1623,54 @@ export const getUsersByRentType = async (data) => {
         Workers: "worker",
       };
 
-      if (status === "Paid" || status === "Pending") {
-        queryConditions.paymentStatus = statusMapping[status];
+      if (status === "Paid") {
+        if (!queryConditions.$and) {
+          queryConditions.$and = [];
+        }
+        queryConditions.$and.push({
+          $or: [
+            { paymentStatus: "paid" },
+            {
+              paymentStatus: "pending",
+              "stayDetails.joinDate": { $gt: today },
+            },
+          ],
+        });
+      } else if (status === "Pending") {
+        if (!queryConditions.$and) {
+          queryConditions.$and = [];
+        }
+        queryConditions.$and.push({ paymentStatus: "pending" });
+        queryConditions.$and.push({
+          $or: [
+            { "stayDetails.joinDate": { $lte: today } },
+            { "stayDetails.joinDate": { $exists: false } },
+            { "stayDetails.joinDate": null },
+          ],
+        });
+      } else if (status === "Pending Deposit") {
+        if (!queryConditions.$and) {
+          queryConditions.$and = [];
+        }
+        queryConditions.$and.push({
+          "stayDetails.depositStatus": { $ne: "paid" },
+          $expr: {
+            $gt: [
+              {
+                $subtract: [
+                  {
+                    $add: [
+                      { $ifNull: ["$stayDetails.nonRefundableDeposit", 0] },
+                      { $ifNull: ["$stayDetails.refundableDeposit", 0] },
+                    ],
+                  },
+                  { $ifNull: ["$stayDetails.depositAmountPaid", 0] },
+                ],
+              },
+              0,
+            ],
+          },
+        });
       } else if (status === "On Leave" || status === "Checked Out") {
         queryConditions.currentStatus = statusMapping[status];
       } else if (status === "Incomplete Profile") {
@@ -1553,6 +1769,15 @@ export const getUsersByRentType = async (data) => {
         .filter((fine) => !fine.paid)
         .reduce((sum, fine) => sum + (fine.amount || 0), 0);
 
+      let isFutureJoinedDate = false;
+      if (user.stayDetails?.joinDate) {
+        const jDate = new Date(user.stayDetails.joinDate);
+        jDate.setHours(0, 0, 0, 0);
+        if (jDate > today) {
+          isFutureJoinedDate = true;
+        }
+      }
+
       const formatted = {
         _id: user._id,
         name: user.name,
@@ -1563,18 +1788,22 @@ export const getUsersByRentType = async (data) => {
         isBlocked: user.isBlocked,
         profileCompletion: user.profileCompletion,
         currentStatus: user.currentStatus,
-        paymentStatus: user.paymentStatus,
+        paymentStatus: isFutureJoinedDate ? "paid" : user.paymentStatus,
         kitchenName: user.messDetails?.kitchenName,
         mealType: user.messDetails?.mealType,
         noOfDaysMess: user.messDetails?.noOfDays,
         totalAmount: user.financialDetails?.totalAmount,
-        pendingAmount: user.financialDetails?.pendingAmount,
+        pendingAmount: isFutureJoinedDate
+          ? 0
+          : user.financialDetails?.pendingAmount,
         roomNumber: user.stayDetails?.roomNumber,
         propertyName: user.stayDetails?.propertyName,
         sharingType: user.stayDetails?.sharingType,
         rent: user.stayDetails?.dailyRent || user.messDetails?.rent,
         monthlyRent: user.financialDetails?.monthlyRent,
-        pendingRent: user.financialDetails?.pendingRent,
+        pendingRent: isFutureJoinedDate
+          ? 0
+          : user.financialDetails?.pendingRent,
         nextDueDate: user.financialDetails?.nextDueDate,
         fines,
         outstandingFines,
@@ -1592,11 +1821,16 @@ export const getUsersByRentType = async (data) => {
       };
 
       if (rentType !== "daily" && rentType !== "mess") {
-        formatted.depositAmount =
-          (user.stayDetails?.nonRefundableDeposit || 0) +
-          (user.stayDetails?.refundableDeposit || 0);
-        formatted.depositPaid = user.stayDetails?.depositAmountPaid;
+        const nonRefundable = user.stayDetails?.nonRefundableDeposit || 0;
+        const refundable = user.stayDetails?.refundableDeposit || 0;
+        const depositPaid = user.stayDetails?.depositAmountPaid || 0;
+        const depositAmount = nonRefundable + refundable;
+        const pendingDeposit = Math.max(0, depositAmount - depositPaid);
+
+        formatted.depositAmount = depositAmount;
+        formatted.depositPaid = depositPaid;
         formatted.depositStatus = user.stayDetails?.depositStatus;
+        formatted.pendingDeposit = pendingDeposit;
       }
 
       return formatted;
@@ -1609,11 +1843,54 @@ export const getUsersByRentType = async (data) => {
         $facet: {
           totalResidents: [{ $count: "count" }],
           totalPaid: [
-            { $match: { paymentStatus: "paid" } },
+            {
+              $match: {
+                $or: [
+                  { paymentStatus: "paid" },
+                  {
+                    paymentStatus: "pending",
+                    "stayDetails.joinDate": { $gt: today },
+                  },
+                ],
+              },
+            },
             { $count: "count" },
           ],
           totalPending: [
-            { $match: { paymentStatus: "pending" } },
+            {
+              $match: {
+                paymentStatus: "pending",
+                $or: [
+                  { "stayDetails.joinDate": { $lte: today } },
+                  { "stayDetails.joinDate": { $exists: false } },
+                  { "stayDetails.joinDate": null },
+                ],
+              },
+            },
+            { $count: "count" },
+          ],
+          totalPendingDeposit: [
+            {
+              $match: {
+                "stayDetails.depositStatus": { $ne: "paid" },
+                $expr: {
+                  $gt: [
+                    {
+                      $subtract: [
+                        {
+                          $add: [
+                            { $ifNull: ["$stayDetails.nonRefundableDeposit", 0] },
+                            { $ifNull: ["$stayDetails.refundableDeposit", 0] },
+                          ],
+                        },
+                        { $ifNull: ["$stayDetails.depositAmountPaid", 0] },
+                      ],
+                    },
+                    0,
+                  ],
+                },
+              },
+            },
             { $count: "count" },
           ],
           totalCheckedIn: [
@@ -1632,6 +1909,7 @@ export const getUsersByRentType = async (data) => {
       totalResidents: aggregates[0].totalResidents[0]?.count || 0,
       totalPaid: aggregates[0].totalPaid[0]?.count || 0,
       totalPending: aggregates[0].totalPending[0]?.count || 0,
+      totalPendingDeposit: aggregates[0].totalPendingDeposit[0]?.count || 0,
       totalCheckedIn: aggregates[0].totalCheckedIn[0]?.count || 0,
       totalOnLeave: aggregates[0].totalOnLeave[0]?.count || 0,
     };
@@ -1667,11 +1945,12 @@ export const getUsersByRentType = async (data) => {
 
 export const getCheckOutedUsersByRentType = async (data) => {
   try {
-    const { rentType, propertyId, page, limit, search } = data;
+    const { rentType, propertyId, page, limit, search, paymentStatus } = data;
 
     const pageNumber = parseInt(page);
     const limitNumber = parseInt(limit);
 
+    // console.log("backend", data);
     // Validate rentType (if provided)
     const validRentTypes = ["monthly", "daily", "mess"];
     if (rentType && !validRentTypes.includes(rentType)) {
@@ -1680,6 +1959,21 @@ export const getCheckOutedUsersByRentType = async (data) => {
         body: {
           success: false,
           error: "Invalid rentType. Must be monthly, daily, or mess",
+        },
+      };
+    }
+
+    // Validate paymentStatus (if provided)
+    const validPaymentStatuses = ["paid", "pending"];
+    if (
+      paymentStatus &&
+      !validPaymentStatuses.includes(paymentStatus.toLowerCase())
+    ) {
+      return {
+        status: 400,
+        body: {
+          success: false,
+          error: "Invalid paymentStatus. Must be paid or pending",
         },
       };
     }
@@ -1711,6 +2005,7 @@ export const getCheckOutedUsersByRentType = async (data) => {
       isVacated: true,
     };
 
+    // Search filter
     if (search && search.trim() !== "") {
       const regex = new RegExp(search.trim(), "i");
 
@@ -1722,26 +2017,35 @@ export const getCheckOutedUsersByRentType = async (data) => {
       ];
     }
 
-    // Add rentType-specific filters
+    // Payment Status Filter
+    if (paymentStatus) {
+      queryConditions.paymentStatus = paymentStatus.toLowerCase();
+    }
+
+    // Rent Type Filter
     if (rentType === "mess") {
       queryConditions.userType = "messOnly";
     } else if (rentType) {
       queryConditions.rentType = rentType;
-      queryConditions.userType = { $in: ["student", "worker", "dailyRent"] };
+      queryConditions.userType = {
+        $in: ["student", "worker", "dailyRent"],
+      };
     }
 
-    // Property filtering logic
+    // Property Filter
     if (propertyId && propertyId !== "null") {
       if (rentType === "mess") {
         const accessibleKitchens = await getAccessibleKitchens(propertyId);
         const kitchenIds = accessibleKitchens.map((k) => k._id.toString());
-        queryConditions["messDetails.kitchenId"] = { $in: kitchenIds };
+
+        queryConditions["messDetails.kitchenId"] = {
+          $in: kitchenIds,
+        };
       } else {
         queryConditions["stayDetails.propertyId"] = propertyId;
       }
     }
 
-    // Projection to reduce data transfer
     const projection = {
       name: 1,
       residentId: 1,
@@ -1776,20 +2080,20 @@ export const getCheckOutedUsersByRentType = async (data) => {
       vacatedAt: 1,
     };
 
-    // Get total count for pagination metadata
+    // Pagination
     const totalCount = await User.countDocuments(queryConditions);
 
     const totalPages = Math.ceil(totalCount / limitNumber);
     const skip = (pageNumber - 1) * limitNumber;
 
-    // Fetch users
+    // Fetch Users
     const users = await User.find(queryConditions)
       .select(projection)
-      .sort({ createdAt: -1 })
+      .sort({ vacatedAt: -1, "stayDetails.checkOutDate": -1, updatedAt: -1, createdAt: -1 })
       .skip(skip)
       .limit(limitNumber)
       .lean();
-    // Format response
+
     const formattedUsers = users.map((user) => {
       const fines = user.financialDetails?.fines || [];
 
@@ -1829,7 +2133,7 @@ export const getCheckOutedUsersByRentType = async (data) => {
         fines,
         outstandingFines,
         joinedDate: user.createdAt,
-        vacatedAt: user.vacatedAt,
+        vacatedAt: user.vacatedAt || user.stayDetails?.checkOutDate || user.updatedAt,
         statusRequests: user.statusRequests,
       };
     });
@@ -1851,6 +2155,7 @@ export const getCheckOutedUsersByRentType = async (data) => {
     };
   } catch (error) {
     console.error("Error fetching users by rentType:", error);
+
     return {
       status: 500,
       body: {
@@ -1863,16 +2168,16 @@ export const getCheckOutedUsersByRentType = async (data) => {
 
 export const vacateUser = async (data) => {
   try {
-    const { adminName, id } = data;
-    const result = await vacateUserById(id);
-    console.log(result);
+    const { roleName, id } = data;
+    const result = await vacateUserById(id, roleName);
+    // console.log(result);
     try {
       await UserLog.create({
         userId: id,
         action: "delete",
-        changedByName: adminName || "Unknown Admin",
+        changedByName: roleName || "Unknown Admin",
         message: `Resident (${result.name}) checked out by ${
-          adminName || "Unknown Admin"
+          roleName || "Unknown Admin"
         } from ${
           result.propertyName || result.kitchenName || "Unknown Property"
         }`,
@@ -1933,9 +2238,8 @@ export const rejoinUser = async (data) => {
       financialDetails,
       noOfDays,
       updatedBy,
+      firstMonthRent,
     } = data;
-    console.log("hererereer");
-    console.log(data);
 
     const user = await User.findById(id);
 
@@ -1958,6 +2262,7 @@ export const rejoinUser = async (data) => {
     user.isLoginEnabled = true;
     user.vacatedAt = null;
     user.paymentDueSince = joinDate ? new Date(joinDate) : new Date();
+    user.nextDueDate = joinDate ? new Date(joinDate) : new Date();
     user.currentStatus = "checked_in";
     user.paymentStatus = "pending";
     user.stayDetails.depositAmountPaid = 0;
@@ -1972,9 +2277,6 @@ export const rejoinUser = async (data) => {
         roomId,
         userType: rentType === "monthly" ? "longTermResident" : "dailyRenter",
       });
-      console.log("roommmmmmm");
-      console.log(roomAssignment);
-      console.log("roommmmmmm");
     }
 
     // Update type-specific details
@@ -2050,9 +2352,34 @@ export const rejoinUser = async (data) => {
         };
       }
     }
-    console.log(user);
     await user.save();
+    // Wave off the remaining first month's rent after approval
+    if (
+      user.rentType === "monthly" &&
+      Number(firstMonthRent) > 0 &&
+      Number(firstMonthRent) < Number(user.financialDetails.monthlyRent)
+    ) {
+      const waveOffAmount =
+        Number(user.financialDetails.monthlyRent) - Number(firstMonthRent);
 
+      const waveOffResponse = await sendRPCRequest(
+        ACCOUNTS_PATTERN.FEE_PAYMENTS.ADD_WAVEOFF_ONLY_PAYMENT,
+        {
+          userId: user._id,
+          waveOffAmount,
+          waveOffReason: "First month rent difference",
+          paymentDate: user.stayDetails.joinDate,
+          remarks: "Auto wave-off during user approval.",
+        },
+      );
+
+      if (!waveOffResponse.success) {
+        throw new Error(
+          waveOffResponse.message ||
+            "Failed to record first month rent wave-off.",
+        );
+      }
+    }
     try {
       await UserLog.create({
         userId: user._id,
@@ -2820,7 +3147,7 @@ export const respondToStatusRequest = async (data) => {
     const userIdsToNotify = ["688722e075ee06d71c8fdb02"];
 
     userIdsToNotify.push(user._id);
-    console.log(userIdsToNotify);
+    // console.log(userIdsToNotify);
     const socket = await sendRPCRequest(SOCKET_PATTERN.EMIT, {
       userIds: userIdsToNotify,
       event: "current-status",
@@ -3058,7 +3385,7 @@ export const updatePassword = async ({ userId, password }) => {
 export const updateUser = async (data) => {
   try {
     const { userId, userData } = data;
-    console.log("userData", userData);
+    // console.log("userData", userData);
 
     const user = await User.findByIdAndUpdate(userId, userData, { new: true });
     if (!user) {
@@ -3131,6 +3458,7 @@ export const getAllPaymentPendingUsers = async (data) => {
     let projection = {
       name: 1,
       contact: 1,
+      "parentsDetails.contact": 1,
       "stayDetails.roomNumber": 1,
     };
 
@@ -3246,6 +3574,8 @@ export const getAllPaymentPendingUsers = async (data) => {
         // merged from accounts service
         lastPaidDate: paymentInfo.lastPaidDate || null,
         lastPaidAmount: paymentInfo.amountPaid || null,
+        guardianContact:
+          u.userType === "student" ? u.parentsDetails?.contact || null : null,
       };
     });
 
@@ -3272,10 +3602,222 @@ export const getAllPaymentPendingUsers = async (data) => {
   }
 };
 
+export const downloadPendingPaymentsCsv = async (data) => {
+  try {
+    const { propertyId, rentType = "monthly", userType, search } = data;
+
+    const query = {
+      paymentStatus: "pending",
+      isVacated: { $ne: true },
+    };
+
+    if (propertyId) {
+      query["stayDetails.propertyId"] = new mongoose.Types.ObjectId(propertyId);
+    }
+
+    if (rentType) {
+      query.rentType = rentType;
+    }
+
+    if (userType) {
+      query.userType = userType;
+    }
+
+    if (search) {
+      const regex = new RegExp(search, "i");
+      query.$or = [{ name: regex }, { contact: regex }];
+    }
+
+    let projection = {
+      name: 1,
+      contact: 1,
+      "parentsDetails.contact": 1,
+      "stayDetails.roomNumber": 1,
+    };
+
+    if (rentType === "monthly") {
+      projection["userType"] = 1;
+      projection["stayDetails.joinDate"] = 1;
+      projection["financialDetails.monthlyRent"] = 1;
+      projection["financialDetails.pendingRent"] = 1;
+      projection["financialDetails.clearedTillMonth"] = 1;
+    } else if (rentType === "daily") {
+      projection["userType"] = 1;
+      projection["stayDetails.checkInDate"] = 1;
+      projection["stayDetails.checkOutDate"] = 1;
+      projection["financialDetails.totalAmount"] = 1;
+      projection["financialDetails.pendingAmount"] = 1;
+    } else if (rentType === "mess") {
+      projection["userType"] = 1;
+      projection["messDetails.messStartDate"] = 1;
+      projection["messDetails.messEndDate"] = 1;
+      projection["financialDetails.totalAmount"] = 1;
+      projection["financialDetails.pendingAmount"] = 1;
+    }
+
+    const users = await User.find(query).select(projection).lean();
+
+    if (!users.length) {
+      const emptyFields = [
+        { label: "S.No", value: "sNo" },
+        { label: "Tenant Name", value: "name" },
+        { label: "User Type", value: "userType" },
+        { label: "Contact", value: "contact" },
+        { label: "Guardian Contact", value: "guardianContact" },
+        { label: "Room", value: "roomNumber" },
+        {
+          label: rentType === "daily" ? "Total Amount" : "Monthly Rent",
+          value: "monthlyRent",
+        },
+        {
+          label: rentType === "daily" ? "Check-in Date" : "Join Date",
+          value: "joinDate",
+        },
+        { label: "Last Payment Date", value: "lastPaidDate" },
+        { label: "Last Paid Amount", value: "lastPaidAmount" },
+        { label: "Rent Cleared Till", value: "rentClearedMonth" },
+        { label: "Pending Amount", value: "pendingRent" },
+      ];
+      const parser = new Parser({ fields: emptyFields });
+      return {
+        success: true,
+        status: 200,
+        data: parser.parse([]),
+        headers: {
+          "Content-Type": "text/csv",
+          "Content-Disposition": `attachment; filename="pending_rent_${Date.now()}.csv"`,
+        },
+      };
+    }
+
+    // Collect userIds to get latest payments
+    const userIds = users.map((u) => u._id.toString());
+    const paymentsResponse = await sendRPCRequest(
+      ACCOUNTS_PATTERN.FEE_PAYMENTS.GET_LATEST_BY_USERS,
+      { userIds },
+    );
+
+    const paymentsMap = {};
+    if (paymentsResponse?.success && Array.isArray(paymentsResponse.data)) {
+      paymentsResponse.data.forEach((p) => {
+        paymentsMap[p.userId] = {
+          lastPaidDate: p.paymentDate,
+          amountPaid: p.amount,
+        };
+      });
+    }
+
+    const formattedUsers = users.map((u, idx) => {
+      const paymentInfo = paymentsMap[u._id.toString()] || {};
+      let joinOrCheckIn = "-";
+      if (rentType === "monthly" && u.stayDetails?.joinDate) {
+        joinOrCheckIn = dayjs(u.stayDetails.joinDate).isValid()
+          ? dayjs(u.stayDetails.joinDate).format("YYYY-MM-DD")
+          : "-";
+      } else if (rentType === "daily" && u.stayDetails?.checkInDate) {
+        joinOrCheckIn = dayjs(u.stayDetails.checkInDate).isValid()
+          ? dayjs(u.stayDetails.checkInDate).format("YYYY-MM-DD")
+          : "-";
+      }
+
+      let lastPaidDateFormatted = "-";
+      if (paymentInfo.lastPaidDate) {
+        lastPaidDateFormatted = dayjs(paymentInfo.lastPaidDate).isValid()
+          ? dayjs(paymentInfo.lastPaidDate).format("YYYY-MM-DD")
+          : "-";
+      }
+
+      let clearedTill = "-";
+      if (u.financialDetails?.clearedTillMonth) {
+        const [yr, mo] = u.financialDetails.clearedTillMonth.split("-");
+        if (yr && mo) {
+          const dt = dayjs(`${yr}-${mo}-01`);
+          clearedTill = dt.isValid()
+            ? dt.format("MMMM YYYY")
+            : u.financialDetails.clearedTillMonth;
+        } else {
+          clearedTill = u.financialDetails.clearedTillMonth;
+        }
+      }
+
+      const rentVal =
+        rentType === "daily"
+          ? u.financialDetails?.totalAmount || 0
+          : u.financialDetails?.monthlyRent || 0;
+
+      const pendingVal =
+        rentType === "daily"
+          ? u.financialDetails?.pendingAmount || 0
+          : u.financialDetails?.pendingRent || 0;
+
+      const isStudent = (u.userType || "").toLowerCase() === "student";
+      const guardianContact = isStudent
+        ? u.parentsDetails?.contact || "-"
+        : "-";
+
+      return {
+        sNo: idx + 1,
+        name: u.name || "-",
+        userType: u.userType || "-",
+        contact: u.contact || "-",
+        guardianContact,
+        roomNumber: u.stayDetails?.roomNumber || "-",
+        monthlyRent: rentVal,
+        joinDate: joinOrCheckIn,
+        lastPaidDate: lastPaidDateFormatted,
+        lastPaidAmount: paymentInfo.amountPaid || 0,
+        rentClearedMonth: clearedTill,
+        pendingRent: pendingVal,
+      };
+    });
+
+    const fields = [
+      { label: "S.No", value: "sNo" },
+      { label: "Tenant Name", value: "name" },
+      { label: "User Type", value: "userType" },
+      { label: "Contact", value: "contact" },
+      { label: "Guardian Contact", value: "guardianContact" },
+      { label: "Room", value: "roomNumber" },
+      {
+        label: rentType === "daily" ? "Total Amount" : "Monthly Rent",
+        value: "monthlyRent",
+      },
+      {
+        label: rentType === "daily" ? "Check-in Date" : "Join Date",
+        value: "joinDate",
+      },
+      { label: "Last Payment Date", value: "lastPaidDate" },
+      { label: "Last Paid Amount", value: "lastPaidAmount" },
+      { label: "Rent Cleared Till", value: "rentClearedMonth" },
+      { label: "Pending Amount", value: "pendingRent" },
+    ];
+
+    const parser = new Parser({ fields });
+    const csv = parser.parse(formattedUsers);
+
+    return {
+      success: true,
+      status: 200,
+      data: csv,
+      headers: {
+        "Content-Type": "text/csv",
+        "Content-Disposition": `attachment; filename="pending_rent_${Date.now()}.csv"`,
+      },
+    };
+  } catch (error) {
+    console.error("Download Pending Payments CSV Service Error:", error);
+    return {
+      success: false,
+      status: 500,
+      message: "Internal Server Error while generating Pending Payments CSV",
+      error: error.message,
+    };
+  }
+};
+
 export const getResidentCounts = async (data) => {
   try {
     const { propertyId } = data;
-    console.log("herererer");
     const filter = {
       isVacated: false,
     };
@@ -3298,7 +3840,6 @@ export const getResidentCounts = async (data) => {
 
 export const getUsersWithBirthdayToday = async () => {
   try {
-    console.log("Here");
     const today = new Date();
     const currentMonth = today.getMonth() + 1; // getMonth() is 0-indexed
     const currentDay = today.getDate();
@@ -3479,7 +4020,7 @@ export const getUserStatisticsForAccountDashboard = async (data) => {
 export const getUsersByAgencyService = async (data) => {
   try {
     const { agent } = data;
-    console.log(data);
+    // console.log(data);
     if (!agent) {
       return {
         success: false,
@@ -3492,7 +4033,7 @@ export const getUsersByAgencyService = async (data) => {
 
     // Fetch only required fields
     const users = await User.find(
-      { agent: agencyId },
+      { "referralInfo.referredBy": agencyId },
       {
         name: 1,
         contact: 1,
@@ -4013,8 +4554,9 @@ export const registerUserFromPanel = async (data) => {
       stayDetails,
       messDetails,
       personalDetails,
+      isApproved,
     } = data;
-    console.log(data);
+    // console.log(data);
     let rentType;
 
     if (userType === "dailyRent") {
@@ -4061,6 +4603,11 @@ export const registerUserFromPanel = async (data) => {
       password ? bcrypt.hash(password, 10) : Promise.resolve(null),
     ]);
 
+    let verificationToken = null;
+    if (email) {
+      verificationToken = crypto.randomBytes(32).toString("hex");
+    }
+
     // 5. Build base user
     const userData = {
       name,
@@ -4070,9 +4617,13 @@ export const registerUserFromPanel = async (data) => {
       password: hashedPassword,
       userType,
       rentType,
-      isApproved: true,
+      isApproved: isApproved ?? true,
       isHeavens: true,
       personalDetails,
+      ...(verificationToken && {
+        emailVerificationToken: verificationToken,
+        emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      }),
     };
 
     // 6. Type-specific logic
@@ -4107,6 +4658,18 @@ export const registerUserFromPanel = async (data) => {
     // 7. Save user
     const newUser = new User(userData);
     await newUser.save();
+    if (email && verificationToken) {
+      setImmediate(async () => {
+        try {
+          await emailService.sendApprovalEmail(newUser, verificationToken);
+        } catch (err) {
+          console.error(
+            "Panel registration verification email send error:",
+            err,
+          );
+        }
+      });
+    }
     if (userType === "dailyRent") {
       await assignRoomToUser({
         userId: newUser._id,
@@ -4196,7 +4759,6 @@ export const getBulkHeavensUserById = async (data) => {
           try {
             return new mongoose.Types.ObjectId(id);
           } catch {
-            console.log("Invalid userId:", id);
             return null;
           }
         })
@@ -4244,6 +4806,187 @@ export const getBulkHeavensUserById = async (data) => {
     return {
       status: 500,
       body: { success: false, message: "Server error" },
+    };
+  }
+};
+
+export const updateRentAndDates = async (data) => {
+  try {
+    const {
+      userId,
+      dailyRent, // for daily
+      rent, // for mess
+      checkInDate,
+      checkOutDate,
+      messStartDate,
+      messEndDate,
+      noOfDays,
+    } = data;
+    // console.log(data);
+    const user = await User.findById(userId);
+
+    if (!user) {
+      return { status: 404, message: "User not found" };
+    }
+
+    if (!noOfDays || noOfDays <= 0) {
+      return { status: 400, message: "Invalid number of days" };
+    }
+
+    let newTotalAmount = 0;
+
+    // =========================
+    // ✅ DAILY RENT UPDATE
+    // =========================
+    if (user.rentType === "daily") {
+      if (!user.stayDetails) {
+        return { status: 400, message: "Stay details not found" };
+      }
+
+      // Update only allowed fields
+      if (dailyRent !== undefined) user.stayDetails.dailyRent = dailyRent;
+
+      if (checkInDate) user.stayDetails.checkInDate = checkInDate;
+
+      if (checkOutDate) user.stayDetails.checkOutDate = checkOutDate;
+
+      user.stayDetails.noOfDays = noOfDays;
+
+      newTotalAmount = user.stayDetails.dailyRent * noOfDays;
+    }
+
+    // =========================
+    // ✅ MESS RENT UPDATE
+    // =========================
+    else if (user.rentType === "mess") {
+      if (!user.messDetails) {
+        return { status: 400, message: "Mess details not found" };
+      }
+
+      if (rent !== undefined) user.messDetails.rent = rent;
+
+      if (messStartDate) user.messDetails.messStartDate = messStartDate;
+
+      if (messEndDate) user.messDetails.messEndDate = messEndDate;
+
+      user.messDetails.noOfDays = noOfDays;
+
+      newTotalAmount = user.messDetails.rent * noOfDays;
+    } else {
+      return {
+        status: 400,
+        message: "Rent update allowed only for daily or mess type",
+      };
+    }
+
+    // =========================
+    // ✅ FINANCIAL RECALCULATION
+    // =========================
+
+    const paidAmount = user.financialDetails.paidAmount || 0;
+
+    user.financialDetails.totalAmount = newTotalAmount;
+
+    let newPending = newTotalAmount - paidAmount;
+
+    if (newPending < 0) {
+      newPending = 0; // prevent negative
+    }
+
+    user.financialDetails.pendingAmount = newPending;
+
+    // Update payment status
+    if (newPending === 0) {
+      user.paymentStatus = "paid";
+      user.isBlocked = false;
+    } else {
+      user.paymentStatus = "pending";
+      user.isBlocked = true;
+    }
+
+    await user.save();
+
+    return {
+      status: 200,
+      message: "Rent and dates updated successfully",
+      data: {
+        totalAmount: user.financialDetails.totalAmount,
+        pendingAmount: user.financialDetails.pendingAmount,
+        paidAmount: user.financialDetails.paidAmount,
+      },
+    };
+  } catch (error) {
+    console.error("Error updating rent and dates:", error);
+    return {
+      status: 500,
+      message: error.message || "Internal server error while updating rent",
+    };
+  }
+};
+
+export const getUserByContact = async (data) => {
+  try {
+    const { contact } = data;
+
+    // Check if contact is provided
+    if (!contact) {
+      return {
+        success: false,
+        status: 400,
+        message: "Contact number is required.",
+      };
+    }
+
+    // Convert to string and remove spaces
+    const trimmedContact = String(contact).trim();
+
+    // Validate Indian mobile number (without country code)
+    const indianPhoneRegex = /^[6-9]\d{9}$/;
+
+    if (!indianPhoneRegex.test(trimmedContact)) {
+      return {
+        success: false,
+        status: 400,
+        message: "Invalid contact number!",
+      };
+    }
+
+    // Match:
+    // 9876543210
+    // 919876543210
+    // +919876543210
+    const contactRegex = new RegExp(`^(\\+91|91)?${trimmedContact}$`);
+
+    // Find active (not vacated) user
+    const user = await User.findOne({
+      contact: { $regex: contactRegex },
+      isVacated: { $ne: true },
+    }).select(
+      "name contact stayDetails.roomNumber stayDetails.propertyName financialDetails.monthlyRent financialDetails.pendingRent",
+    );
+
+    if (!user) {
+      return {
+        success: false,
+        status: 404,
+        message: "User not found.",
+      };
+    }
+
+    return {
+      success: true,
+      status: 200,
+      message: "User found successfully.",
+      data: user,
+    };
+  } catch (error) {
+    console.error("Error in getUserByContact service:", error);
+
+    return {
+      success: false,
+      status: 500,
+      message: "An internal server error occurred while fetching the user.",
+      error: error.message,
     };
   }
 };

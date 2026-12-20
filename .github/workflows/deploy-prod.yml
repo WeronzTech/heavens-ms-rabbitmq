@@ -49,8 +49,13 @@ jobs:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
           script: |
-            cd /var/www/heavens-ms-js # Use your correct backend directory
+            set -e
+            cd /var/www/heavens-ms-js
+
+            git pull origin main
 
             # Pull both new images from Docker Hub
             docker pull ${{ env.DOCKER_MS_IMAGE }}:latest

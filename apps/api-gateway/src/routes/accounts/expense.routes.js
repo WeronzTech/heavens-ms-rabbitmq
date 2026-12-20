@@ -11,6 +11,7 @@ import {
   getExpenseByIdController,
   getPettyCashPaymentByManager,
   updateExpenseController,
+  payExpenseController,
 } from "../../controllers/accounts/expense.controller.js";
 import { upload } from "../../../../../libs/common/imageOperation.js";
 import { isAuthenticated } from "../../middleware/isAuthenticated.js";
@@ -61,7 +62,14 @@ expenseRoutes.get(
 expenseRoutes.put(
   "/update/:expenseId",
   hasPermission(PERMISSIONS.EXPENSE_MANAGE),
+  upload.fields([{ name: "billImage", maxCount: 1 }]),
   updateExpenseController,
+);
+
+expenseRoutes.put(
+  "/pay/:expenseId",
+  hasPermission(PERMISSIONS.EXPENSE_MANAGE),
+  payExpenseController,
 );
 
 expenseRoutes.delete(

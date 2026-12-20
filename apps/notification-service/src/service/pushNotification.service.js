@@ -1,11 +1,11 @@
 import FcmToken from "../models/fcmToken.model.js";
 import PushNotification from "../models/pushNotification.model.js";
-import { sendPushNotificationToUser } from "../utils/sendNotificationHelper.js";
+import {sendPushNotificationToUser} from "../utils/sendNotificationHelper.js";
 import {
   deleteFromFirebase,
   uploadToFirebase,
 } from "../../../../libs/common/imageOperation.js";
-import { getUserIds } from "./internal.service.js";
+import {getUserIds} from "./internal.service.js";
 import NotificationLog from "../models/notificationLog.model.js";
 
 export const addPushNotification = async (data) => {
@@ -48,7 +48,7 @@ export const addPushNotification = async (data) => {
       },
     };
   } catch (error) {
-    console.error("RPC Push Notification Error:", error);
+    console.log("RPC Push Notification Error:", error);
     return {
       status: 500,
       message: error.message || "Failed to create push notification",
@@ -94,7 +94,7 @@ export const updatePushNotification = async (data) => {
     });
 
     if (!updated) {
-      return { status: 404, message: "Notification not found" };
+      return {status: 404, message: "Notification not found"};
     }
 
     return {
@@ -113,20 +113,20 @@ export const updatePushNotification = async (data) => {
   }
 };
 
-export const deletePushNotification = async ({ data }) => {
+export const deletePushNotification = async ({data}) => {
   try {
-    const { id } = data; // ✅ safely extract id
+    const {id} = data; // ✅ safely extract id
 
     const deleted = await PushNotification.findByIdAndDelete(id);
 
     if (!deleted) {
-      return { status: 404, message: "Notification not found" };
+      return {status: 404, message: "Notification not found"};
     }
     await deleteFromFirebase(deleted.imageUrl);
 
     return {
       status: 200,
-      data: { message: "Push notification deleted successfully" },
+      data: {message: "Push notification deleted successfully"},
     };
   } catch (error) {
     console.error("RPC Delete Push Notification Error:", error);
@@ -137,9 +137,9 @@ export const deletePushNotification = async ({ data }) => {
   }
 };
 
-export const getPushNotifications = async ({ data }) => {
+export const getPushNotifications = async ({data}) => {
   try {
-    const { studentOnly, messOnly, workerOnly, dailyRentOnly } = data; // ✅ extract from data
+    const {studentOnly, messOnly, workerOnly, dailyRentOnly} = data; // ✅ extract from data
 
     const query = {};
     if (studentOnly !== undefined) query.studentOnly = studentOnly;
@@ -151,7 +151,7 @@ export const getPushNotifications = async ({ data }) => {
       createdAt: -1,
     });
 
-    return { status: 200, data: { notifications } };
+    return {status: 200, data: {notifications}};
   } catch (error) {
     console.error("RPC Get Push Notifications Error:", error);
     return {
@@ -161,9 +161,9 @@ export const getPushNotifications = async ({ data }) => {
   }
 };
 
-export const sendPushNotification = async ({ data }) => {
+export const sendPushNotification = async ({data}) => {
   try {
-    const { id } = data;
+    const {id} = data;
 
     const notification = await PushNotification.findById(id);
     if (!notification) {
@@ -184,15 +184,13 @@ export const sendPushNotification = async ({ data }) => {
       dailyRentOnly,
     } = notification;
 
-    // Build query for user-service
-    const params = new URLSearchParams();
-    if (messOnly) params.append("messOnly", "true");
-    if (studentOnly) params.append("studentOnly", "true");
-    if (workerOnly) params.append("workerOnly", "true");
-    if (dailyRentOnly) params.append("dailyRentOnly", "true");
-
     // Fetch user IDs
-    const userResp = await getUserIds(params.toString());
+    const userResp = await getUserIds(
+      messOnly ? "true" : undefined,
+      studentOnly ? "true" : undefined,
+      dailyRentOnly ? "true" : undefined,
+      workerOnly ? "true" : undefined
+    );
     const userArray = userResp?.body || userResp; // normalize
     console.log("Target user IDs for push notification:", userArray);
 
@@ -208,7 +206,7 @@ export const sendPushNotification = async ({ data }) => {
     console.log("User IDs:", ids);
 
     // Find FCM tokens
-    const tokenDocs = await FcmToken.find({ userId: { $in: ids } });
+    const tokenDocs = await FcmToken.find({userId: {$in: ids}});
     if (!tokenDocs.length) {
       return {
         success: true,
@@ -217,23 +215,39 @@ export const sendPushNotification = async ({ data }) => {
       };
     }
 
-    const message = { title, body: description, image: imageUrl };
+    const message = {title, body: description, image: imageUrl};
     let sentCount = 0;
     const successfulUserIds = new Set();
 
+    // Flatten token docs to a list of tasks
+    const tasks = [];
     for (const doc of tokenDocs) {
       const tokens = Array.isArray(doc.token) ? doc.token : [doc.token]; // normalize
-      for (const token of tokens) {
-        try {
-          const success = await sendPushNotificationToUser(token, message);
-          if (success) {
-            sentCount++;
-            successfulUserIds.add(doc.userId.toString());
-          }
-        } catch (err) {
-          console.error(`Failed to send push to token ${token}:`, err.message);
+      const userIdStr = doc.userId ? doc.userId.toString() : "";
+      if (userIdStr) {
+        for (const token of tokens) {
+          tasks.push({ token, userId: userIdStr });
         }
       }
+    }
+
+    // Process push notification tasks in parallel chunks of 50
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < tasks.length; i += CHUNK_SIZE) {
+      const chunk = tasks.slice(i, i + CHUNK_SIZE);
+      await Promise.all(
+        chunk.map(async (task) => {
+          try {
+            const success = await sendPushNotificationToUser(task.token, message);
+            if (success) {
+              sentCount++;
+              successfulUserIds.add(task.userId);
+            }
+          } catch (err) {
+            console.error(`Failed to send push to token ${task.token}:`, err.message);
+          }
+        })
+      );
     }
 
     // Save logs

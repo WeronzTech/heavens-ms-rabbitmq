@@ -4,6 +4,8 @@ version: "3.8"
 #  YAML Anchor for Zero-Downtime Deployment Configuration
 # ===================================================================
 x-deploy-config: &deploy-config
+  security_opt:
+    - no-new-privileges:true
   deploy:
     update_config:
       parallelism: 1
@@ -15,39 +17,40 @@ x-deploy-config: &deploy-config
 
 services:
   # ===================================================================
-  #  1. The NGINX Proxy (The new entry point for all backend traffic)
+  #  1. The NGINX Proxy
   # ===================================================================
   nginx_proxy:
     build: ./nginx
     container_name: nginx_proxy_develop
-    image: akhilbeliever001222/heavens-ms-proxy:latest # New image for the proxy
+    image: akhilbeliever001222/heavens-ms-proxy:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8080:80" # Maps host port 8080 to this container's internal port 80
+      - "127.0.0.1:8080:80"
     networks:
       - heavens-ms-js-net
     depends_on:
       - api-gateway
-      # Add other services here if the proxy needs to wait for them
 
   # ===================================================================
-  #  2. Application Microservices (Now proxied internally)
+  #  2. Application Microservices
   # ===================================================================
   api-gateway:
     image: akhilbeliever001222/heavens-ms:latest
     <<: *deploy-config
     command: pm2-runtime ecosystem.config.cjs --only api-gateway
-    # NOTE: The 'ports' section is REMOVED. It is no longer exposed to the host.
     expose:
-      - "8080" # Exposes the port internally for the nginx_proxy
+      - "8080"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
     networks:
       - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
     environment:
       - NODE_ENV=production
@@ -69,15 +72,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only auth-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   client-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -85,15 +92,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only client-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   user-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -101,15 +112,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only user-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   property-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -117,15 +132,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only property-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   inventory-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -133,30 +152,37 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only inventory-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   socket-service:
     image: akhilbeliever001222/heavens-ms:latest
     <<: *deploy-config
     command: pm2-runtime ecosystem.config.cjs --only socket-service
-    expose: ["5006"] # Assuming socket service runs on a different port
+    expose: ["5006"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5006/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5006/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
+    environment:
+      - NODE_ENV=production
     depends_on:
       rabbitmq: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -167,15 +193,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only notification-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   accounts-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -183,15 +213,19 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only accounts-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
 
   order-service:
     image: akhilbeliever001222/heavens-ms:latest
@@ -199,58 +233,97 @@ services:
     command: pm2-runtime ecosystem.config.cjs --only order-service
     expose: ["8080"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks: ["heavens-ms-js-net"]
+    networks:
+      - heavens-ms-js-net
+      - heavens-internal
     env_file: ./.env
-    environment: { NODE_ENV: production }
-    depends_on: { rabbitmq: { condition: service_healthy } }
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+
   # ===================================================================
-  #  3. Infrastructure (No Changes)
+  #  3. Infrastructure
   # ===================================================================
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq
+    hostname: rabbitmq
+    security_opt:
+      - no-new-privileges:true
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=admin123
-    ports:
-      - "15672:15672"
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     networks:
-      - heavens-ms-js-net
+      - heavens-internal
     ulimits:
       nofile:
         soft: 65536
         hard: 65536
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "ping"]
-      interval: 20s
-      timeout: 10s
-      retries: 5
+      interval: 10s # was 15s
+      timeout: 10s # was 20s
+      retries: 10 # more retries instead of long waits
+      start_period: 120s
     restart: unless-stopped
 
   redis:
-    image: redis:latest
+    image: redis:7.4-alpine
     container_name: redis
-    ports:
-      - "6379:6379"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --maxmemory 512mb
+        --maxmemory-policy allkeys-lru
+        --requirepass "$$REDIS_PASSWORD"
+        --rename-command FLUSHALL ""
+        --rename-command FLUSHDB ""
+        --rename-command CONFIG ""
+        --rename-command MODULE ""
+        --rename-command SLAVEOF ""
+        --rename-command REPLICAOF ""
+    volumes:
+      - redis-data:/data
     networks:
-      - heavens-ms-js-net
+      - heavens-internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 15s
       retries: 5
+      start_period: 30s
     restart: unless-stopped
 
 networks:
   heavens-ms-js-net:
     driver: bridge
+  heavens-internal:
+    driver: bridge
+    internal: true
 
 volumes:
   rabbitmq-data:
+  redis-data:

@@ -21,6 +21,7 @@ import addonRoutes from "./routes/inventory/addon.route.js";
 import propertyRoutes from "./routes/property/property.routes.js";
 import userRoutes from "./routes/user/user.routes.js";
 import roomRoutes from "./routes/property/room.routes.js";
+import temporaryRoomRoutes from "./routes/property/temporaryRoom.routes.js";
 import staffRoutes from "./routes/property/staff.routes.js";
 import pushNotificationRoutes from "./routes/notification/pushNotification.routes.js";
 import notificationRoutes from "./routes/notification/notification.routes.js";
@@ -64,13 +65,18 @@ import orderRoutes from "./routes/order/order.routes.js";
 import dailyInventoryRoutes from "./routes/inventory/dailyInventoryRequirement.routes.js";
 import salesReportRoutes from "./routes/order/dailySalesReport.routes.js";
 import busPaymentRoutes from "./routes/accounts/busPayment.routes.js";
+import payrollRoutes from "./routes/accounts/payroll.routes.js";
+import subCategoryRoutes from "./routes/inventory/subCategory.routes.js";
+import appSettingsRoutes from "./routes/user/appSettings.route.js";
+import vendorRoutes from "./routes/accounts/vendor.routes.js";
 
 dotenv.config();
 const app = express();
 // ⛔️ REMOVED: The connect() call is moved into the startup function to ensure proper order.
 
 // ----- Middleware ----- //
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ limit: "50mb", extended: true }));
 app.use(
   cors({
     origin: [
@@ -78,15 +84,16 @@ app.use(
       "https://hpanel.heavensliving.in",
       "https://partner.heavensliving.in",
       "http://192.168.1.80:8082",
-      "http://192.168.1.102:8082",
+      "http://172.20.10.8:8082",
       "http://192.168.1.77:8082",
-      "http://192.168.1.80:5173",
+      "http://192.168.1.86:8082",
       "http://localhost:8082",
       "http://localhost:8083",
-      "http://192.168.1.73:8082",
+      "http://192.168.1.70:8082",
+      "http://192.168.1.68:8082",
     ],
     credentials: true,
-  })
+  }),
 );
 app.use(helmet());
 app.use(morgan("combined"));
@@ -130,6 +137,7 @@ app.use("/api/v2/staff", staffRoutes);
 app.use("/api/v2/user", userRoutes);
 app.use("/api/v2/user/logs", userLogRoutes);
 app.use("/api/v2/property/room", roomRoutes);
+app.use("/api/v2/property/temporary-room", temporaryRoomRoutes);
 app.use("/api/v2/notification/push-notification", pushNotificationRoutes);
 app.use("/api/v2/notification", notificationRoutes);
 app.use("/api/v2/notification/alert-Notification", alertNotificationRoutes);
@@ -149,12 +157,14 @@ app.use("/api/v2/voucher", voucherRoutes);
 app.use("/api/v2/referral", referralRoutes);
 app.use("/api/v2/reminder", reminderRoutes);
 app.use("/api/v2/accounts-log", logRoutes);
+app.use("/api/v2/vendor", vendorRoutes);
 app.use("/api/v2/gaming", gamingRoutes);
 app.use("/api/v2/website", websiteRoutes);
 app.use("/api/v2/accounting", accountingRoutes);
 app.use("/api/v2/reports", reportRoutes);
 app.use("/api/v2/chart-of-accounts", coaRoutes);
 app.use("/api/v2/account-settings", accountSettingRoutes);
+app.use("/api/v2/payroll", payrollRoutes);
 app.use("/api/v2/order/shop-owner", shopOwnerRoutes);
 app.use("/api/v2/order/business-category", businessCategoryRoutes);
 app.use("/api/v2/order/merchant", merchantRoutes);
@@ -165,6 +175,8 @@ app.use("/api/v2/order/discount/product", productDiscountRoutes);
 app.use("/api/v2/order/delivery-charge", deliveryChargeRoutes);
 app.use("/api/v2/order", orderRoutes);
 app.use("/api/v2/order/sales", salesReportRoutes);
+app.use("/api/v2/app/settings", appSettingsRoutes);
+
 // ----- Health Check ----- //
 app.get("/health", (_, res) => {
   res.status(200).json({ status: "OK CI/CD is working fine and running." });
@@ -178,7 +190,7 @@ app.get("/", (_, res) => {
 const startServer = async () => {
   try {
     // ✅ STEP 1: Connect to RabbitMQ and wait for it to finish.
-    console.log("[API-GATEWAY] Connecting to RabbitMQ...");
+    console.log("[API-GATEWAY] Connecting to RabbitMQ....");
     await connect();
     console.log("[API-GATEWAY] RabbitMQ connection successful.");
 
@@ -187,7 +199,7 @@ const startServer = async () => {
       console.log(
         `[API-GATEWAY] Server is ready and listening at http://${
           HOST || "localhost"
-        }:${process.env.API_GATEWAY_PORT}`
+        }:${process.env.API_GATEWAY_PORT}`,
       );
     });
   } catch (error) {

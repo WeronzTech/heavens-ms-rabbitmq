@@ -19,6 +19,10 @@ export const ACCOUNTS_PATTERN = {
     GET_LATEST_PAYMENT_BY_USERID: "get_latest_payment_by_userId",
     GET_FEE_PAYMENTS_ANALYTICS: "get_fee_payment_analytics",
     GET_TRANSACTIONS_BY_USERID: "get_transactions_by_userId",
+    GET_PAYMENTS_BY_PAIDBYID: "get_payments_by_paidById",
+    GET_MONTHS_PAID_PENDING: "get_months_paid_pending",
+    ADD_WAVEOFF_ONLY_PAYMENT: "add_waveoff_only_payment",
+    DOWNLOAD_CSV: "download_fee_payments_csv",
   },
   DEPOSIT_PAYMENTS: {
     INITIATE_ONLINE_DEPOSIT: "deposit_payment_initiate_online",
@@ -71,11 +75,19 @@ export const ACCOUNTS_PATTERN = {
     GET_EXPENSE_ANALYTICS: "get_expense_analytics",
     GET_PETTYCASH_PAYMENTS_BY_MANAGER: "get_pettyCash_payments_by_manager",
     UPDATE_EXPENSE: "update_expense",
+    PAY_EXPENSE: "pay_expense",
+    GET_PETTY_CASH_USAGE: "get_petty_cash_usage",
   },
   VOUCHER: {
     ADD_VOUCHER: "add_voucher",
     DELETE_VOUCHER: "delete_voucher",
     GET_VOUCHER_BY_PROPERTY: "get_voucher_by_property",
+  },
+  VENDOR: {
+    ADD_VENDOR: "add_vendor",
+    EDIT_VENDOR: "edit_vendor",
+    GET_ALL_VENDORS: "get_all_vendors",
+    GET_VENDOR_SUMMARY: "get_vendor_summary",
   },
   SALARY: {
     MANUAL_CREATE: "manual_add_salary",
@@ -128,5 +140,16 @@ export const ACCOUNTS_PATTERN = {
     GET_MAPPINGS: "account_setting_get_mappings",
     GET_SYSTEM_NAMES: "account_setting_get_system_names",
     CLEAR_CACHE: "account_setting_clear_cache",
+  },
+  PAYROLL: {
+    MAKE_PAYMENT: "make_payment",
+    PAYROLL_LEAVE: "payroll_leave",
+    ADVANCE_SALARY: "advance_salary",
+    GENERATE_MISSING_PAYROLL: "generate_missing_payroll",
+    GET_ALL_PAYROLL: "get_all_payroll",
+    GET_ALL_TRANSACTION_BY_EMPLOYEEID: "get_all_transaction_by_employeeId",
+    GET_ALL_ADVANCE_TRANSACTION_BY_EMPLOYEEID:
+      "get_all_advance_transaction_by_employeeId",
+    UPDATE_PAYROLL: "update_payroll",
   },
 };

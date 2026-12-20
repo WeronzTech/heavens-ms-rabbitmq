@@ -10,7 +10,7 @@ const inventorySchema = new mongoose.Schema(
     quantityType: {
       type: String,
       required: true,
-      enum: ["kg", "g", "l", "ml"],
+      enum: ["kg", "g", "l", "ml", "numbers", "packet"],
     },
     stockQuantity: {
       type: Number,
@@ -47,6 +47,18 @@ const inventorySchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // subCategoryId: {
+    //   type: mongoose.Schema.Types.ObjectId,
+    //   ref: "SubCategory",
+    //   required: true,
+    //   index: true,
+    // },
+    subCategoryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SubCategory",
+      required: false,
+      default: null,
+    },
     pricePerUnit: {
       type: Number,
       required: true,
@@ -62,7 +74,7 @@ const inventorySchema = new mongoose.Schema(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 const Inventory = mongoose.model("Inventory", inventorySchema);

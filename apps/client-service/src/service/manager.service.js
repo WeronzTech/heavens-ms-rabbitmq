@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import {
   uploadToFirebase,
   deleteFromFirebase,
@@ -7,36 +8,27 @@ import { PROPERTY_PATTERN } from "../../../../libs/patterns/property/property.pa
 import Manager from "../models/manager.model.js";
 import bcrypt from "bcrypt";
 
-const INDIVIDUAL_PAN_REGEX = /^[A-Z]{3}P[A-Z]{1}[0-9]{4}[A-Z]{1}$/;
-
 export const registerManager = async (data) => {
   try {
     const {
       name,
+      managerType,
       jobTitle,
+      joinDate,
       email,
       phone,
       password,
       role,
       salary,
       propertyId,
+      kitchenId,
       gender,
       address,
-      panNumber,
       files,
+      clientId,
     } = data;
-    console.log(data);
-    if (
-      !name ||
-      !email ||
-      !phone ||
-      !password ||
-      !salary ||
-      !propertyId
-      // !files ||
-      // !files.photo ||
-      // !files.aadharImage
-    ) {
+
+    if (!name || !email || !phone || !password || !salary || !propertyId) {
       return {
         success: false,
         status: 400,
@@ -44,58 +36,33 @@ export const registerManager = async (data) => {
       };
     }
 
-    // if (!INDIVIDUAL_PAN_REGEX.test(panNumber.toUpperCase())) {
-    //   return {
-    //     success: false,
-    //     status: 400,
-    //     message:
-    //       "Invalid PAN format. Must be a 10-character individual PAN (e.g., ABCPA1234A).",
-    //   };
-    // }
-
-    // const nameParts = name.trim().split(" ");
-    // const lastName =
-    //   nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0];
-    // const firstLetterOfLastName = lastName.charAt(0).toUpperCase();
-    // const fifthCharOfPan = panNumber.charAt(4).toUpperCase();
-
-    // if (fifthCharOfPan !== firstLetterOfLastName) {
-    //   return {
-    //     success: false,
-    //     status: 400,
-    //     message: `PAN card's 5th character ('${fifthCharOfPan}') does not match the first letter of the surname ('${firstLetterOfLastName}').`,
-    //   };
-    // }
-
+    // ✅ Handle file uploads
     let photoUrl = null;
-    let aadharUrl = null;
+    let aadharFrontUrl = null;
+    let aadharBackUrl = null;
     let panCardUrl = null;
 
-    // Directly handle file data from the payload
     if (files) {
-      if (files.photo && files.photo[0].buffer) {
-        const photoFile = {
-          buffer: Buffer.from(files.photo[0].buffer, "base64"),
-          mimetype: files.photo[0].mimetype,
-          originalname: files.photo[0].originalname,
-        };
-        photoUrl = await uploadToFirebase(photoFile, "staff-photos");
+      if (files.photo) {
+        photoUrl = await uploadToFirebase(files.photo[0], "staff-photos");
       }
-      if (files.aadharImage && files.aadharImage[0].buffer) {
-        const aadharFile = {
-          buffer: Buffer.from(files.aadharImage[0].buffer, "base64"),
-          mimetype: files.aadharImage[0].mimetype,
-          originalname: files.aadharImage[0].originalname,
-        };
-        aadharUrl = await uploadToFirebase(aadharFile, "staff-documents");
+      if (files.aadharFrontImage) {
+        aadharFrontUrl = await uploadToFirebase(
+          files.aadharFrontImage[0],
+          "staff-documents",
+        );
       }
-      if (files.panCardImage && files.panCardImage[0].buffer) {
-        const panCardFile = {
-          buffer: Buffer.from(files.panCardImage[0].buffer, "base64"),
-          mimetype: files.panCardImage[0].mimetype,
-          originalname: files.panCardImage[0].originalname,
-        };
-        panCardUrl = await uploadToFirebase(panCardFile, "staff-documents");
+      if (files.aadharBackImage) {
+        aadharBackUrl = await uploadToFirebase(
+          files.aadharBackImage[0],
+          "staff-documents",
+        );
+      }
+      if (files.panCardImage) {
+        panCardUrl = await uploadToFirebase(
+          files.panCardImage[0],
+          "staff-documents",
+        );
       }
     }
 
@@ -112,19 +79,23 @@ export const registerManager = async (data) => {
 
     const newManager = new Manager({
       name,
+      managerType,
       jobTitle,
+      joinDate,
       email,
       contactNumber: phone,
       password: hashedPassword,
       role,
       salary,
       photo: photoUrl,
-      aadhaarImage: aadharUrl,
+      aadharFrontImage: aadharFrontUrl,
+      aadharBackImage: aadharBackUrl,
       panCardImage: panCardUrl,
       propertyId,
+      kitchenId,
       gender,
       address,
-      panCardNumber: panNumber,
+      clientId,
     });
 
     await newManager.save();
@@ -244,7 +215,7 @@ export const forgotPasswordManager = async (data) => {
         const resetUrl = `${process.env.FRONTEND_URL}/manager/reset-password/${resetToken}`;
         const templatePath = path.join(
           __dirname,
-          "../templates/forgotPassword.hbs"
+          "../templates/forgotPassword.hbs",
         );
         const source = fs.readFileSync(templatePath, "utf-8").toString();
         const template = handlebars.compile(source);
@@ -269,7 +240,7 @@ export const forgotPasswordManager = async (data) => {
       } catch (emailError) {
         console.error(
           "Failed to send manager password reset email:",
-          emailError
+          emailError,
         );
         // Don't revert token, let it expire naturally.
       }
@@ -330,6 +301,8 @@ export const resetPasswordManager = async (data) => {
 export const getAllManagers = async (data) => {
   try {
     const { propertyId, joinDate, status, name } = data;
+    console.log("xxxxcxxxxxwwww");
+    console.log(data);
 
     const filter = {};
     if (propertyId) filter.propertyId = { $in: [propertyId] };
@@ -364,7 +337,7 @@ export const getManagerById = async (data) => {
       try {
         const propertyResponse = await sendRPCRequest(
           PROPERTY_PATTERN.PROPERTY.GET_PROPERTY_BY_ID,
-          { id: manager.propertyId[0] }
+          { id: manager.propertyId[0] },
         );
         if (propertyResponse.data) {
           managerObject.property = {
@@ -375,7 +348,7 @@ export const getManagerById = async (data) => {
       } catch (axiosError) {
         console.error(
           `Failed to fetch property details for ID ${manager.propertyId[0]}:`,
-          axiosError.message
+          axiosError.message,
         );
         managerObject.property = { name: "Could not fetch property details" };
       }
@@ -394,57 +367,128 @@ export const getManagerById = async (data) => {
 
 export const editManager = async (data) => {
   try {
-    const { id, updates, files } = data;
+    const { id, updates = {}, files } = data;
+    console.log(data);
     const manager = await Manager.findById(id);
     if (!manager) {
       return { success: false, status: 404, message: "Manager not found." };
     }
 
+    // ============================================================
+    // 1️⃣ Normalize propertyId & kitchenId (string → array)
+    // ============================================================
+    if (updates.propertyId) {
+      if (!Array.isArray(updates.propertyId)) {
+        updates.propertyId = [updates.propertyId];
+      }
+    }
+
+    if (updates.kitchenId) {
+      if (!Array.isArray(updates.kitchenId)) {
+        updates.kitchenId = [updates.kitchenId];
+      }
+    }
+
+    // ============================================================
+    // 2️⃣ Handle managerType switch logic
+    // ============================================================
+    if (updates.managerType) {
+      switch (updates.managerType) {
+        case "Property":
+          updates.kitchenId = [];
+          break;
+
+        case "Kitchen":
+          updates.propertyId = [];
+          break;
+
+        case "Property & Kitchen":
+          // allow both
+          break;
+
+        default:
+          return {
+            success: false,
+            status: 400,
+            message: "Invalid managerType",
+          };
+      }
+    }
+
+    // ============================================================
+    // 3️⃣ Handle File Updates
+    // ============================================================
     if (files) {
       if (files.photo && files.photo.buffer) {
         if (manager.photo) await deleteFromFirebase(manager.photo);
+
         const photoFile = {
           buffer: Buffer.from(files.photo.buffer, "base64"),
           mimetype: files.photo.mimetype,
           originalname: files.photo.originalname,
         };
+
         updates.photo = await uploadToFirebase(photoFile, "staff-photos");
       }
+
       if (files.aadharImage && files.aadharImage.buffer) {
         if (manager.aadhaarImage)
           await deleteFromFirebase(manager.aadhaarImage);
+
         const aadharFile = {
           buffer: Buffer.from(files.aadharImage.buffer, "base64"),
           mimetype: files.aadharImage.mimetype,
           originalname: files.aadharImage.originalname,
         };
+
         updates.aadhaarImage = await uploadToFirebase(
           aadharFile,
-          "staff-documents"
+          "staff-documents",
         );
       }
+
       if (files.panCardImage && files.panCardImage.buffer) {
         if (manager.panCardImage)
           await deleteFromFirebase(manager.panCardImage);
+
         const panCardFile = {
           buffer: Buffer.from(files.panCardImage.buffer, "base64"),
           mimetype: files.panCardImage.mimetype,
           originalname: files.panCardImage.originalname,
         };
+
         updates.panCardImage = await uploadToFirebase(
           panCardFile,
-          "staff-documents"
+          "staff-documents",
         );
       }
     }
 
+    // ============================================================
+    // 4️⃣ Hash password if updating
+    // ============================================================
     if (updates.password) {
       updates.password = await bcrypt.hash(updates.password, 10);
     }
 
-    const updatedManager = await Manager.findByIdAndUpdate(id, updates, {
-      new: true,
-    });
+    // ============================================================
+    // 5️⃣ Ensure numeric fields are proper numbers
+    // ============================================================
+    if (updates.salary) {
+      updates.salary = Number(updates.salary);
+    }
+
+    // ============================================================
+    // 6️⃣ Update Manager
+    // ============================================================
+    const updatedManager = await Manager.findByIdAndUpdate(
+      id,
+      { $set: updates },
+      {
+        new: true,
+        runValidators: true,
+      },
+    );
 
     return {
       success: true,
@@ -454,19 +498,41 @@ export const editManager = async (data) => {
     };
   } catch (error) {
     console.error("Error during manager update:", error);
-    return { success: false, status: 500, message: "Internal Server Error" };
+    return {
+      success: false,
+      status: 500,
+      message: "Internal Server Error",
+    };
   }
 };
 
 export const deleteManager = async (data) => {
   try {
     const { id } = data;
-    const manager = await Manager.findByIdAndDelete(id);
+
+    const manager = await Manager.findById(id);
     if (!manager) {
-      return { success: false, status: 404, message: "Manager not found." };
+      return {
+        success: false,
+        status: 404,
+        message: "Manager not found.",
+      };
     }
-    if (manager.photo) await deleteFromFirebase(manager.photo);
-    if (manager.aadhaarImage) await deleteFromFirebase(manager.aadhaarImage);
+
+    if (manager.deleted) {
+      return {
+        success: false,
+        status: 400,
+        message: "Manager already deleted.",
+      };
+    }
+
+    // Soft delete
+    manager.deleted = true;
+    manager.status = "Inactive"; // optional
+    manager.loginEnabled = false; // disable panel access
+
+    await manager.save();
 
     return {
       success: true,
@@ -475,7 +541,11 @@ export const deleteManager = async (data) => {
     };
   } catch (error) {
     console.error("Error during manager deletion:", error);
-    return { success: false, status: 500, message: "Internal Server Error" };
+    return {
+      success: false,
+      status: 500,
+      message: "Internal Server Error",
+    };
   }
 };
 
@@ -497,5 +567,37 @@ export const changeManagerStatus = async (data) => {
   } catch (error) {
     console.error("Error during manager status update:", error);
     return { success: false, status: 500, message: "Internal Server Error" };
+  }
+};
+
+export const getManagerCount = async (data) => {
+  try {
+    const { propertyId, clientId } = data;
+
+    const filter = {
+      status: "Active",
+      deleted: false,
+    };
+
+    if (propertyId) {
+      filter.propertyId = {
+        $in: [new mongoose.Types.ObjectId(propertyId)],
+      };
+    } else if (clientId) {
+      filter.clientId = new mongoose.Types.ObjectId(clientId);
+    }
+
+    const count = await Manager.countDocuments(filter);
+
+    return {
+      status: 200,
+      data: { count },
+    };
+  } catch (error) {
+    console.error("Error in getManagerCount:", error);
+    return {
+      status: 500,
+      message: error.message || "Error counting managers",
+    };
   }
 };
