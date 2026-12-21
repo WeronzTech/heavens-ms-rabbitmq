@@ -9,12 +9,36 @@ import {
   removeUserBySocketId,
 } from "../store/user.store.js";
 
+const ONLINE_USERS_BROADCAST_INTERVAL_MS = 5000;
+
 export const initializeSocketEvents = (io) => {
+  let broadcastTimer = null;
+  let lastBroadcastAt = 0;
+
+  const scheduleOnlineUsersBroadcast = () => {
+    if (broadcastTimer) return;
+
+    const elapsed = Date.now() - lastBroadcastAt;
+    const delay =
+      elapsed >= ONLINE_USERS_BROADCAST_INTERVAL_MS
+        ? 0
+        : ONLINE_USERS_BROADCAST_INTERVAL_MS - elapsed;
+
+    broadcastTimer = setTimeout(async () => {
+      broadcastTimer = null;
+      lastBroadcastAt = Date.now();
+      try {
+        const onlineUsers = await getOnlineUsers();
+        io.emit("onlineUsers", onlineUsers);
+      } catch (err) {
+        console.error("Failed to broadcast onlineUsers:", err);
+      }
+    }, delay);
+  };
+
   io.on("connection", async (socket) => {
     const token = socket?.handshake?.query?.token;
     const userId = socket?.handshake?.query?.userId;
-    console.log("token", token);
-    console.log("userId", userId);
 
     if (!token) {
       console.error("Connection rejected: No token provided.");
@@ -33,10 +57,9 @@ export const initializeSocketEvents = (io) => {
     }
     console.log(`New client connected: ${socket.id}`);
 
-    addUser(userId, socket.id);
+    await addUser(userId, socket.id);
     console.log(`User registered: ${userId} with socket ID: ${socket.id}`);
-    io.emit("onlineUsers", await getOnlineUsers());
-    console.log("Current online users:", await getOnlineUsers());
+    scheduleOnlineUsersBroadcast();
 
     socket.on("private message", async ({ recipientId, message }) => {
       console.log(`Message from ${socket.id} to ${recipientId}: ${message}`);
@@ -116,8 +139,7 @@ export const initializeSocketEvents = (io) => {
 
       if (disconnectedUserId) {
         console.log(`User unregistered: ${disconnectedUserId}`);
-        io.emit("onlineUsers", await getOnlineUsers());
-        console.log("Current online users:", await getOnlineUsers());
+        scheduleOnlineUsersBroadcast();
       }
     });
   });
