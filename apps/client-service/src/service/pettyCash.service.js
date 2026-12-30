@@ -6,6 +6,66 @@ import {ACCOUNTS_PATTERN} from "../../../../libs/patterns/accounts/accounts.patt
 import {ACCOUNT_SYSTEM_NAMES} from "../../../accounts-service/src/config/accountMapping.config.js";
 import PettyCashTransaction from "../models/pettyCashTransaction.model.js";
 
+const buildInHandSumExpr = () => ({
+  $sum: {
+    $switch: {
+      branches: [
+        {
+          case: {$eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"]},
+          then: "$inHandAmount",
+        },
+        {
+          case: {$eq: ["$type", "TRANSFER_IN"]},
+          then: "$inHandAmount",
+        },
+        {
+          case: {$eq: ["$type", "TRANSFER_OUT"]},
+          then: {$multiply: ["$inHandAmount", -1]},
+        },
+        {
+          case: {$eq: ["$type", "IN_ACCOUNT_TO_IN_HAND"]},
+          then: "$inHandAmount",
+        },
+        {
+          case: {$eq: ["$type", "IN_HAND_TO_ACCOUNT"]},
+          then: {$multiply: ["$inAccountAmount", -1]},
+        },
+      ],
+      default: 0,
+    },
+  },
+});
+
+const buildInAccountSumExpr = () => ({
+  $sum: {
+    $switch: {
+      branches: [
+        {
+          case: {$eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"]},
+          then: "$inAccountAmount",
+        },
+        {
+          case: {$eq: ["$type", "TRANSFER_IN"]},
+          then: "$inAccountAmount",
+        },
+        {
+          case: {$eq: ["$type", "TRANSFER_OUT"]},
+          then: {$multiply: ["$inAccountAmount", -1]},
+        },
+        {
+          case: {$eq: ["$type", "IN_HAND_TO_ACCOUNT"]},
+          then: "$inAccountAmount",
+        },
+        {
+          case: {$eq: ["$type", "IN_ACCOUNT_TO_IN_HAND"]},
+          then: {$multiply: ["$inHandAmount", -1]},
+        },
+      ],
+      default: 0,
+    },
+  },
+});
+
 // const ACCOUNT_NAMES_CONST = {
 //   PETTY_CASH: "Petty Cash",
 //   BANK_ACCOUNT: "Bank Account",
@@ -317,65 +377,9 @@ export const getPettyCash = async (data = {}) => {
 
           managerName: {$first: "$managerName"},
 
-          inHand: {
-            $sum: {
-              $switch: {
-                branches: [
-                  {
-                    case: {
-                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
-                    },
-                    then: "$inHandAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_IN"],
-                    },
-                    then: "$inHandAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_OUT"],
-                    },
-                    then: {
-                      $multiply: ["$inHandAmount", -1],
-                    },
-                  },
-                ],
-                default: 0,
-              },
-            },
-          },
+          inHand: buildInHandSumExpr(),
 
-          inAccount: {
-            $sum: {
-              $switch: {
-                branches: [
-                  {
-                    case: {
-                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
-                    },
-                    then: "$inAccountAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_IN"],
-                    },
-                    then: "$inAccountAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_OUT"],
-                    },
-                    then: {
-                      $multiply: ["$inAccountAmount", -1],
-                    },
-                  },
-                ],
-                default: 0,
-              },
-            },
-          },
+          inAccount: buildInAccountSumExpr(),
 
           createdAt: {$min: "$createdAt"},
           updatedAt: {$max: "$updatedAt"},
@@ -539,8 +543,40 @@ export const getPettyCashByManager = async (data) => {
       {
         $group: {
           _id: "$manager",
-          inHand: {$sum: "$inHandAmount"},
-          inAccount: {$sum: "$inAccountAmount"},
+          inHand: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {$eq: ["$type", "IN_ACCOUNT_TO_IN_HAND"]},
+                    then: "$inHandAmount",
+                  },
+                  {
+                    case: {$eq: ["$type", "IN_HAND_TO_ACCOUNT"]},
+                    then: {$multiply: ["$inAccountAmount", -1]},
+                  },
+                ],
+                default: "$inHandAmount",
+              },
+            },
+          },
+          inAccount: {
+            $sum: {
+              $switch: {
+                branches: [
+                  {
+                    case: {$eq: ["$type", "IN_HAND_TO_ACCOUNT"]},
+                    then: "$inAccountAmount",
+                  },
+                  {
+                    case: {$eq: ["$type", "IN_ACCOUNT_TO_IN_HAND"]},
+                    then: {$multiply: ["$inHandAmount", -1]},
+                  },
+                ],
+                default: "$inAccountAmount",
+              },
+            },
+          },
         },
       },
     ]);
@@ -704,65 +740,9 @@ export const getPettyCashTransactionsByManager = async (data) => {
         $group: {
           _id: "$manager",
 
-          inHand: {
-            $sum: {
-              $switch: {
-                branches: [
-                  {
-                    case: {
-                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
-                    },
-                    then: "$inHandAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_IN"],
-                    },
-                    then: "$inHandAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_OUT"],
-                    },
-                    then: {
-                      $multiply: ["$inHandAmount", -1],
-                    },
-                  },
-                ],
-                default: 0,
-              },
-            },
-          },
+          inHand: buildInHandSumExpr(),
 
-          inAccount: {
-            $sum: {
-              $switch: {
-                branches: [
-                  {
-                    case: {
-                      $eq: [{$ifNull: ["$type", "ADD_FUNDS"]}, "ADD_FUNDS"],
-                    },
-                    then: "$inAccountAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_IN"],
-                    },
-                    then: "$inAccountAmount",
-                  },
-                  {
-                    case: {
-                      $eq: ["$type", "TRANSFER_OUT"],
-                    },
-                    then: {
-                      $multiply: ["$inAccountAmount", -1],
-                    },
-                  },
-                ],
-                default: 0,
-              },
-            },
-          },
+          inAccount: buildInAccountSumExpr(),
         },
       },
     ]);
@@ -991,6 +971,209 @@ export const transferPettyCashBetweenManagers = async (data) => {
       success: false,
       status: 500,
       message: err.message,
+    };
+  } finally {
+    session.endSession();
+  }
+};
+
+export const transferPettyCashMode = async (data) => {
+  const session = await mongoose.startSession();
+
+  try {
+    const {
+      managerId,
+      direction,
+      amount,
+      paymentMode,
+      transactionId,
+      date,
+      notes,
+      createdBy,
+      createdByName,
+    } = data;
+
+    const validDirections = ["IN_HAND_TO_ACCOUNT", "IN_ACCOUNT_TO_IN_HAND"];
+    if (!managerId) {
+      return {
+        success: false,
+        status: 400,
+        message: "Manager is required.",
+      };
+    }
+
+    if (!validDirections.includes(direction)) {
+      return {
+        success: false,
+        status: 400,
+        message: "Invalid transfer direction.",
+      };
+    }
+
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return {
+        success: false,
+        status: 400,
+        message: "Invalid transfer amount.",
+      };
+    }
+
+    const trimmedTxnId =
+      typeof transactionId === "string" ? transactionId.trim() : "";
+    if (trimmedTxnId) {
+      const existingTxn = await PettyCashTransaction.findOne({
+        transactionId: trimmedTxnId,
+      });
+      if (existingTxn) {
+        return {
+          success: false,
+          status: 400,
+          message: `Transaction ID "${trimmedTxnId}" already exists.`,
+        };
+      }
+    }
+
+    const manager = await Manager.findById(managerId);
+    if (!manager) {
+      return {
+        success: false,
+        status: 404,
+        message: "Manager not found.",
+      };
+    }
+
+    const pettyCash = await PettyCash.findOne({manager: managerId});
+    if (!pettyCash) {
+      return {
+        success: false,
+        status: 404,
+        message: "Petty cash account not found.",
+      };
+    }
+
+    const managerObjectId = new mongoose.Types.ObjectId(managerId);
+    const added = await PettyCashTransaction.aggregate([
+      {$match: {manager: managerObjectId}},
+      {
+        $group: {
+          _id: "$manager",
+          inHand: buildInHandSumExpr(),
+          inAccount: buildInAccountSumExpr(),
+        },
+      },
+    ]);
+
+    const addedData = added[0] || {inHand: 0, inAccount: 0};
+    let usage = {inHand: 0, inAccount: 0};
+
+    try {
+      const usageData = await sendRPCRequest(
+        ACCOUNTS_PATTERN.EXPENSE.GET_PETTY_CASH_USAGE,
+        {managerId},
+      );
+      if (usageData && usageData.length > 0) {
+        usage = {
+          inHand: usageData[0].inHand || 0,
+          inAccount: usageData[0].inAccount || 0,
+        };
+      }
+    } catch (err) {
+      console.error("Failed to fetch usage:", err);
+    }
+
+    const currentInHand = addedData.inHand - usage.inHand;
+    const currentInAccount = addedData.inAccount - usage.inAccount;
+
+    if (direction === "IN_HAND_TO_ACCOUNT" && parsedAmount > currentInHand) {
+      return {
+        success: false,
+        status: 400,
+        message: `Insufficient In Hand balance. Available: ₹${currentInHand.toLocaleString("en-IN")}`,
+      };
+    }
+
+    if (
+      direction === "IN_ACCOUNT_TO_IN_HAND" &&
+      parsedAmount > currentInAccount
+    ) {
+      return {
+        success: false,
+        status: 400,
+        message: `Insufficient In Account balance. Available: ₹${currentInAccount.toLocaleString("en-IN")}`,
+      };
+    }
+
+    const isAccountToHand = direction === "IN_ACCOUNT_TO_IN_HAND";
+    const deltaHand = isAccountToHand ? parsedAmount : -parsedAmount;
+    const deltaAccount = isAccountToHand ? -parsedAmount : parsedAmount;
+    const newInHand = currentInHand + deltaHand;
+    const newInAccount = currentInAccount + deltaAccount;
+
+    session.startTransaction();
+
+    await PettyCash.updateOne(
+      {_id: pettyCash._id},
+      {$inc: {inHandAmount: deltaHand, inAccountAmount: deltaAccount}},
+      {session},
+    );
+
+    await PettyCashTransaction.create(
+      [
+        {
+          pettyCash: pettyCash._id,
+          manager: manager._id,
+          managerName: manager.name,
+          type: direction,
+          inHandAmount: isAccountToHand ? parsedAmount : 0,
+          inAccountAmount: isAccountToHand ? 0 : parsedAmount,
+          balanceAfter: {
+            inHandAmount: newInHand,
+            inAccountAmount: newInAccount,
+          },
+          paymentMode:
+            paymentMode || (isAccountToHand ? "cash" : "bank_transfer"),
+          date: date || new Date(),
+          ...(trimmedTxnId ? {transactionId: trimmedTxnId} : {}),
+          notes,
+          referenceId: pettyCash._id,
+          referenceType: "ModeTransfer",
+          createdBy,
+          createdbyName: createdByName,
+        },
+      ],
+      {session},
+    );
+
+    await session.commitTransaction();
+
+    return {
+      success: true,
+      status: 200,
+      message: isAccountToHand
+        ? "Amount transferred from In Account to In Hand successfully."
+        : "Amount transferred from In Hand to In Account successfully.",
+      data: {
+        managerId,
+        direction,
+        amount: parsedAmount,
+        currentBalance: {
+          inHandAmount: newInHand,
+          inAccountAmount: newInAccount,
+          total: newInHand + newInAccount,
+        },
+      },
+    };
+  } catch (err) {
+    console.error("Petty cash mode transfer error:", err);
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
+
+    return {
+      success: false,
+      status: 500,
+      message: err.message || "Failed to complete mode transfer.",
     };
   } finally {
     session.endSession();

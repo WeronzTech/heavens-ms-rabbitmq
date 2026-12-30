@@ -7,6 +7,7 @@ import {
   getPettyCashByManager,
   getPettyCashTransactionsByManager,
   transferPettyCashBetweenManagers,
+  transferPettyCashMode,
 } from "../service/pettyCash.service.js";
 
 createResponder(CLIENT_PATTERN.PETTYCASH.ADD_PETTYCASH, async (data) => {
@@ -41,3 +42,10 @@ createResponder(
 createResponder(CLIENT_PATTERN.PETTYCASH.TRANSFER_PETTYCASH, async (data) => {
   return await transferPettyCashBetweenManagers(data);
 });
+
+createResponder(
+  CLIENT_PATTERN.PETTYCASH.TRANSFER_PETTYCASH_MODE,
+  async (data) => {
+    return await transferPettyCashMode(data);
+  },
+);

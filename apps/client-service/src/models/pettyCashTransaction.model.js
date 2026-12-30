@@ -24,7 +24,13 @@ const pettyCashTransactionSchema = new mongoose.Schema(
     type: {
       type: String,
       required: true,
-      enum: ["ADD_FUNDS", "TRANSFER_IN", "TRANSFER_OUT"],
+      enum: [
+        "ADD_FUNDS",
+        "TRANSFER_IN",
+        "TRANSFER_OUT",
+        "IN_HAND_TO_ACCOUNT",
+        "IN_ACCOUNT_TO_IN_HAND",
+      ],
     },
     paymentMode: {type: String},
     date: {type: Date},

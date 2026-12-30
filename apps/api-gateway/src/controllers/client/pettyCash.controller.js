@@ -163,3 +163,43 @@ export const transferPettyCashController = async (req, res) => {
     });
   }
 };
+
+export const transferPettyCashModeController = async (req, res) => {
+  try {
+    const {
+      managerId,
+      direction,
+      amount,
+      paymentMode,
+      transactionId,
+      date,
+      notes,
+      createdByName,
+    } = req.body;
+
+    const response = await sendRPCRequest(
+      CLIENT_PATTERN.PETTYCASH.TRANSFER_PETTYCASH_MODE,
+      {
+        managerId,
+        direction,
+        amount,
+        paymentMode,
+        transactionId,
+        date,
+        notes,
+        createdBy: req.userAuth,
+        createdByName,
+      },
+    );
+
+    res.status(response?.status || 500).json(response);
+  } catch (error) {
+    console.error("Error in petty cash mode transfer:", error);
+    res.status(500).json({
+      success: false,
+      status: 500,
+      message:
+        "An internal server error occurred while transferring petty cash mode.",
+    });
+  }
+};
