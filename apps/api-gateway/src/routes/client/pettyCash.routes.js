@@ -5,6 +5,7 @@ import {
   getPettyCashController,
   getPettyCashTransactionsByManagerController,
   transferPettyCashController,
+  transferPettyCashModeController,
 } from "../../controllers/client/pettyCash.controller.js";
 import {isAuthenticated} from "../../middleware/isAuthenticated.js";
 import {hasPermission} from "../../middleware/hasPermission.js";
@@ -24,6 +25,12 @@ pettyCashRoutes.post(
   "/transfer",
   hasPermission(PERMISSIONS.PETTY_CASH_MANAGE),
   transferPettyCashController,
+);
+
+pettyCashRoutes.post(
+  "/transfer-mode",
+  hasPermission(PERMISSIONS.PETTY_CASH_MANAGE),
+  transferPettyCashModeController,
 );
 
 pettyCashRoutes.get(

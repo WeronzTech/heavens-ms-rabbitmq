@@ -31,6 +31,7 @@ export const CLIENT_PATTERN = {
     GET_PETTYCASH_TRANSACTIONS_BY_MANAGER:
       "get_pettycash_transactions_by_manager",
     TRANSFER_PETTYCASH: "transfer_pettycash",
+    TRANSFER_PETTYCASH_MODE: "transfer_pettycash_mode",
   },
   AGENCY: {
     GET_AGENCIES: "get_agencies",
